@@ -84,8 +84,10 @@ static void spliceIncludes(const std::string &src, const std::string &baseDir, s
 // Flags:
 //   --debugAST    print AST after parse / validate (off by default)
 //   -l<lib>       link against <lib> (passed through to gcc); repeatable, e.g. -lm
+//   -o <path>     write the executable to <path> (default: source path minus ".c")
 static int run(const std::string &inputSourcePath, const std::string &stage, bool debugAST,
-               const std::vector<std::string> &libs, const OptimizationFlags &optFlags)
+               const std::vector<std::string> &libs, const OptimizationFlags &optFlags,
+               const std::string &outputPath)
 {
     std::ifstream inputFile(inputSourcePath);
     if (!inputFile.is_open())
@@ -190,8 +192,8 @@ static int run(const std::string &inputSourcePath, const std::string &stage, boo
         std::string base = inputSourcePath;
         if (base.size() > 2 && base.compare(base.size() - 2, 2, ".c") == 0)
             base.erase(base.size() - 2);
-        const std::string asmPath = base + ".s";
-        const std::string exePath = base;
+        const std::string exePath = outputPath.empty() ? base : outputPath;
+        const std::string asmPath = exePath + ".s";
 
         std::ofstream asmOut(asmPath);
         if (!asmOut.is_open())
@@ -221,6 +223,7 @@ int main(int argc, char **argv)
 {
     std::string stage = "compile";
     std::string path;
+    std::string outputPath;
     std::vector<std::string> libs;
     bool debugAST = false;
     OptimizationFlags optFlags;
@@ -242,6 +245,17 @@ int main(int argc, char **argv)
             optFlags.eliminateDeadStores = true;
         else if (a.rfind("--", 0) == 0)
             stage = a.substr(2);
+        else if (a == "-o")
+        {
+            if (i + 1 >= argc)
+            {
+                std::cerr << "cc89: -o requires an argument\n";
+                return 1;
+            }
+            outputPath = argv[++i];
+        }
+        else if (a.rfind("-o", 0) == 0)
+            outputPath = a.substr(2);
         else if (a.rfind("-l", 0) == 0)
             libs.push_back(a);
         else
@@ -253,13 +267,13 @@ int main(int argc, char **argv)
                      "[--debugAST] "
                      "[--optimize|--fold-constants|--eliminate-unreachable-code|"
                      "--propagate-copies|--eliminate-dead-stores] "
-                     "[-l<lib>...] <source.c>\n";
+                     "[-o <out>] [-l<lib>...] <source.c>\n";
         return 1;
     }
 
     try
     {
-        return run(path, stage, debugAST, libs, optFlags);
+        return run(path, stage, debugAST, libs, optFlags, outputPath);
     }
     catch (const std::exception &e)
     {

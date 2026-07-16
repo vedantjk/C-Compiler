@@ -23,11 +23,10 @@ is no preprocessor, and several language features are omitted.
 **Supported**
 
 - Types: `int`, `long`, `unsigned int`, `unsigned long`, `char` / `signed char` /
-  `unsigned char`, `double`, `void`, pointers, arrays, and `struct` / `union`.
+  `unsigned char`, `double`, `void`, pointers, arrays, and `struct`.
 - All arithmetic, bitwise, logical, relational, and compound-assignment operators;
   pre/post increment and decrement; the ternary operator; `sizeof`; casts.
-- Control flow: `if` / `else`, `while`, `do`-`while`, `for`, `break`, `continue`,
-  `switch`, `goto` and labeled statements.
+- Control flow: `if` / `else`, `while`, `do`-`while`, `for`, `break`, `continue`.
 - Functions: definitions, calls, recursion, and separate translation units linked
   together.
 - File-scope variables and the `static` / `extern` storage classes.
@@ -37,10 +36,10 @@ is no preprocessor, and several language features are omitted.
 
 - The **preprocessor** — `#include`, `#define`, macros, and conditional compilation
   are not handled. Run the source through `cpp` (e.g. `gcc -E`) first if needed.
+- `union`, `switch`, `goto`, and labeled statements.
 - `float`, `short`, `long long`, `_Bool`, and `enum`.
 - `typedef`, bit-fields, and function pointers.
-- Type qualifiers (`const`, `volatile`, `restrict`) — accepted in some positions
-  but carry no semantics.
+- Type qualifiers (`const`, `volatile`, `restrict`) — rejected in declarations.
 - Variable-length arrays, designated initializers, and compound literals.
 - C11/C17 additions such as `_Atomic`, `_Generic`, and `<threads.h>`.
 
@@ -128,12 +127,16 @@ repairs instructions the ISA can't express directly, such as memory-to-memory mo
 
 - The **frontend** (lexing, parsing, semantic analysis) passes the test suite.
 - **End-to-end codegen** covers the full implemented language: every type listed
-  above (including pointers, arrays, `struct`/`union`, and `double`), the full
-  operator set, all control flow, and functions with calls, recursion, and separate
-  translation units.
+  above (including pointers, arrays, `struct`, and `double`), the full
+  operator set, all implemented control flow, and functions with calls, recursion,
+  and separate translation units.
 - **Differential tested against gcc.** Every executable program in the mainline
   suite (chapters 1-20, 500+ programs) is compiled by both cc89 and gcc and run; the
   exit codes match on all of them.
+- **[c-testsuite](https://github.com/c-testsuite/c-testsuite) single-exec: 99/220
+  pass** (reference points: gcc 218, tcc 216, 9cc 54). Run it with
+  `tools/ctest.py`; failures are categorized and compile errors bucketed by
+  diagnostic, so the report doubles as the missing-feature list.
 - **Optimizer and register allocation are implemented**, not aspirational: the four
   CFG-based TACKY passes above, plus a graph-coloring register allocator with move
   coalescing.

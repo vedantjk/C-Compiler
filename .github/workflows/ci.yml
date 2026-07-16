@@ -36,3 +36,8 @@ jobs:
 
       - name: Codegen execution suite
         run: python3 tools/tt.py run --no-build --cc89 build-valgrind/cc89
+
+      # Pass-count ratchet: bump the floor whenever a feature lands and the
+      # count rises. See claude-notes/tier1-c-testsuite-spec.md for the roadmap.
+      - name: c-testsuite single-exec (floor 99)
+        run: python3 tools/ctest.py --no-build --cc89 build-valgrind/cc89 --min-pass 99
