@@ -31,7 +31,8 @@ endif()
 
 # All compiler sources: every .cpp under src/, excluding test files (which
 # carry their own main()). CONFIGURE_DEPENDS re-scans for added/removed files
-# on each build, so this never needs hand-editing again.
+# on each build, so this never needs hand-editing again -- e.g. the driver's
+# src/driver/DriverOptions.cpp is picked up automatically.
 file(GLOB_RECURSE CC89_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 list(FILTER CC89_SOURCES EXCLUDE REGEX "/tests/")
 
@@ -47,9 +48,17 @@ add_executable(test_lexer
 )
 target_include_directories(test_lexer PRIVATE ${CMAKE_SOURCE_DIR}/src/lexer)
 
+# Driver CLI tests: only DriverOptions.cpp is needed, so the option parser
+# stays decoupled from the rest of the compiler (no TACKY/codegen headers).
+add_executable(test_driver
+    src/driver/tests/test_driver.cpp
+    src/driver/DriverOptions.cpp
+)
+target_include_directories(test_driver PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
 # Apply the sanitizer flags to every build target.
 if(CC89_SANITIZER_FLAGS)
-    foreach(tgt IN ITEMS cc89 test_lexer)
+    foreach(tgt IN ITEMS cc89 test_lexer test_driver)
         target_compile_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
         target_link_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
     endforeach()
@@ -66,6 +75,27 @@ include(CTest)
 
 if(BUILD_TESTING)
     add_test(NAME test_lexer COMMAND $<TARGET_FILE:test_lexer>)
+    add_test(NAME test_driver COMMAND $<TARGET_FILE:test_driver>)
+
+    # Driver CLI smoke tests (Issue #2). All cross-platform: -S never invokes
+    # gcc, and the failure cases exit before any host tooling is touched.
+    add_test(NAME cc89_cli_emit_asm
+        COMMAND cc89 -S -O2 -std=c23
+                -o ${CMAKE_CURRENT_BINARY_DIR}/cli_simple1.s
+                ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/simple1.c)
+    add_test(NAME cc89_cli_include_dir
+        COMMAND cc89 -S -O0 -DCLI_TEST
+                -I ${CMAKE_CURRENT_SOURCE_DIR}/src/driver/tests/fixtures/inc
+                -o ${CMAKE_CURRENT_BINARY_DIR}/cli_include.s
+                ${CMAKE_CURRENT_SOURCE_DIR}/src/driver/tests/fixtures/main.c)
+    add_test(NAME cc89_cli_bad_flag
+        COMMAND cc89 --not-a-flag ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/simple1.c)
+    set_tests_properties(cc89_cli_bad_flag PROPERTIES WILL_FAIL TRUE)
+    add_test(NAME cc89_cli_unimpl_target
+        COMMAND cc89 --target=aarch64-linux -S
+                -o ${CMAKE_CURRENT_BINARY_DIR}/cli_aarch64.s
+                ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/simple1.c)
+    set_tests_properties(cc89_cli_unimpl_target PROPERTIES WILL_FAIL TRUE)
 
     # Benchmarks that parse cleanly today, and (separately) the subset that also
     # survives the whole front-to-codegen path. Bump these as the compiler grows.

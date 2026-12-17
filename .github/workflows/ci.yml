@@ -38,7 +38,23 @@ jobs:
         run: ctest --test-dir build-san --output-on-failure
 
       - name: Valgrind leak check
-        run: valgrind --leak-check=full --error-exitcode=1 ./build/test_lexer
+        run: |
+          valgrind --leak-check=full --error-exitcode=1 ./build/test_lexer
+          valgrind --leak-check=full --error-exitcode=1 ./build/test_driver
+
+      # End-to-end driver CLI check: -S writes assembly, -c assembles it with
+      # gcc into an object file (x86-64 host tooling, so Linux-only here).
+      - name: Driver CLI smoke (-S / -c)
+        run: |
+          ./build/cc89 -S -O2 -std=c23 -o cli_smoke.s benchmarks/simple1.c
+          test -s cli_smoke.s
+          ./build/cc89 -c -O2 -o cli_smoke.o benchmarks/simple1.c
+          test -s cli_smoke.o
+          # The temp .s handed to gcc must be cleaned up (RAII guard).
+          if ls "${TMPDIR:-/tmp}"/cc89-*.s >/dev/null 2>&1; then
+            echo "leftover cc89 temp .s files found"
+            exit 1
+          fi
 
       - name: Parser suite
         run: python3 tools/tt.py parse --no-build --cc89 build/cc89

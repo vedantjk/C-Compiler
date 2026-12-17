@@ -4,6 +4,7 @@
 #include "codegen/AsmWriter.h"
 #include "codegen/ast/visitors/codegenASTPrinter.h"
 #include "codegen/codegen.h"
+#include "driver/DriverOptions.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "semanticanalyzer/SemanticAnalyzer.h"
@@ -11,12 +12,12 @@
 #include "tacky/ast/visitors/TackyDebugPrinter.h"
 #include "tacky/tacky.h"
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 static const std::string PRELUDE_SOURCE = "void *malloc(unsigned long size);\n"
@@ -30,11 +31,13 @@ static std::string dirOf(const std::string &path)
     return pos == std::string::npos ? std::string(".") : path.substr(0, pos);
 }
 
-// Splice quoted #include directives inline, resolving each header relative to the
-// including file's directory. This is the only preprocessing cc89 performs: there
-// are no macros or conditionals, so every other '#' line is left for the lexer to
-// skip. Used so that paired test files can share struct definitions via a header.
-static void spliceIncludes(const std::string &src, const std::string &baseDir, std::ostream &out,
+// Splice quoted #include directives inline, resolving each header relative to
+// the including file's directory first, then searching each -I directory in
+// order. This is the only preprocessing cc89 performs: there are no macros or
+// conditionals, so every other '#' line is left for the lexer to skip. Used so
+// that paired test files can share struct definitions via a header.
+static void spliceIncludes(const std::string &src, const std::string &baseDir,
+                           const std::vector<std::string> &includeDirs, std::ostream &out,
                            int depth)
 {
     if (depth > 32)
@@ -54,13 +57,24 @@ static void spliceIncludes(const std::string &src, const std::string &baseDir, s
                 if (q2 != std::string::npos)
                 {
                     const std::string name = line.substr(q1 + 1, q2 - q1 - 1);
-                    const std::string headerPath = baseDir + "/" + name;
-                    std::ifstream hf(headerPath);
+                    // baseDir first, then each -I directory in order.
+                    std::ifstream hf;
+                    std::string headerPath;
+                    for (size_t d = 0; d <= includeDirs.size(); ++d)
+                    {
+                        const std::string &dir = d == 0 ? baseDir : includeDirs[d - 1];
+                        headerPath = dir + "/" + name;
+                        hf.open(headerPath);
+                        if (hf.is_open())
+                            break;
+                        hf.close();
+                    }
                     if (!hf.is_open())
-                        throw std::runtime_error("cannot open included file: " + headerPath);
+                        throw std::runtime_error("cannot open included file: " + name);
                     std::stringstream hb;
                     hb << hf.rdbuf();
-                    spliceIncludes(hb.str(), dirOf(headerPath), out, depth + 1);
+                    hf.close();
+                    spliceIncludes(hb.str(), dirOf(headerPath), includeDirs, out, depth + 1);
                     out << "\n";
                     continue;
                 }
@@ -73,22 +87,28 @@ static void spliceIncludes(const std::string &src, const std::string &baseDir, s
     }
 }
 
-// Stages, in pipeline order. Default is the last one wired up.
-//   --lex       lex only; print tokens
-//   --parse     lex + parse
-//   --validate  lex + parse + SA
-//   --tacky     lex + parse + SA + TACKY IR (prints the final IR, post-optimization, to stdout)
-//   --codegen   lex + parse + SA + TACKY + codegen (prints asm to stdout)
-//   --compile   full pipeline, then assemble + link with gcc into an executable   (default)
-//
-// Flags:
-//   --debugAST    print AST after parse / validate (off by default)
-//   -l<lib>       link against <lib> (passed through to gcc); repeatable, e.g. -lm
-//   -o <path>     write the executable to <path> (default: source path minus ".c")
-static int run(const std::string &inputSourcePath, const std::string &stage, bool debugAST,
-               const std::vector<std::string> &libs, const OptimizationFlags &optFlags,
-               const std::string &outputPath)
+// RAII: removes a temporary file when it goes out of scope, so the assembly
+// handed to gcc for -c / link never lingers (even on early return).
+class TempFileGuard
 {
+  public:
+    explicit TempFileGuard(std::string path) : path_(std::move(path)) {}
+    TempFileGuard(const TempFileGuard &) = delete;
+    TempFileGuard &operator=(const TempFileGuard &) = delete;
+    ~TempFileGuard()
+    {
+        if (!path_.empty())
+            std::remove(path_.c_str());
+    }
+
+  private:
+    std::string path_;
+};
+
+static int run(const DriverOptions &opts)
+{
+    const std::string &inputSourcePath = opts.inputPath;
+
     std::ifstream inputFile(inputSourcePath);
     if (!inputFile.is_open())
     {
@@ -100,7 +120,7 @@ static int run(const std::string &inputSourcePath, const std::string &stage, boo
     inputFile.close();
 
     std::ostringstream preprocessed;
-    spliceIncludes(buffer.str(), dirOf(inputSourcePath), preprocessed, 0);
+    spliceIncludes(buffer.str(), dirOf(inputSourcePath), opts.includeDirs, preprocessed, 0);
 
     Diagnostic::DiagnosticEngine diagnosticEngine{inputSourcePath, preprocessed.str()};
     Lexer lexer{preprocessed.str(), diagnosticEngine};
@@ -112,7 +132,7 @@ static int run(const std::string &inputSourcePath, const std::string &stage, boo
         return 1;
     }
 
-    if (stage == "lex")
+    if (opts.stage == DriverStage::Lex)
     {
         for (const auto &token : tokens)
             std::cout << token.toString() << "\n";
@@ -130,14 +150,14 @@ static int run(const std::string &inputSourcePath, const std::string &stage, boo
 
     ASTDebugPrinter dbg(std::cout);
 
-    if (stage == "parse")
+    if (opts.stage == DriverStage::Parse)
     {
-        if (debugAST)
+        if (opts.debugAST)
             dbg.print(*p);
         return 0;
     }
 
-    if (stage == "validate" || stage == "tacky" || stage == "codegen" || stage == "compile")
+    // Validate and every later stage needs the prelude + semantic analysis.
     {
         Diagnostic::DiagnosticEngine preludeDiag{"<prelude>"};
         Lexer preludeLexer{PRELUDE_SOURCE, preludeDiag};
@@ -153,60 +173,87 @@ static int run(const std::string &inputSourcePath, const std::string &stage, boo
             diagnosticEngine.print();
             return 1;
         }
-        if (debugAST)
+        if (opts.debugAST)
             dbg.print(*p);
 
-        if (stage == "validate")
+        if (opts.stage == DriverStage::Validate)
             return 0;
 
         TackyDriver tackyDriver;
         auto tackyProg = tackyDriver.tacky(*p);
 
         verify(*tackyProg);
-        optimize(*tackyProg, optFlags);
+        optimize(*tackyProg, opts.optFlags);
 
-        if (stage == "tacky")
+        if (opts.stage == DriverStage::Tacky)
         {
             TackyDebugPrinter(std::cout).print(*tackyProg);
             return 0;
+        }
+
+        // From here on we emit real x86-64 assembly, so the target must exist.
+        if (!isTargetImplemented(opts.target))
+        {
+            std::cerr << "cc89: error: target '" << targetTripleName(opts.target)
+                      << "' is not implemented yet\n";
+            return 1;
         }
 
         SysVx86_64ABI sysVAbi;
         codegenDriver driver{sysVAbi};
         auto cgProgram = driver.codegen(*tackyProg);
 
-        // --codegen: emit assembly to stdout (the test harness captures this).
-        if (stage == "codegen")
-        {
-            SysVAsmWriter sysv;
-            codegenASTPrinter(std::cout, sysv).print(*cgProgram);
-            return 0;
-        }
-
-        // --compile (default): emit the assembly to a sibling .s, then hand it to
-        // gcc to assemble + link into an executable named after the source.
         std::ostringstream asmBuffer;
         SysVAsmWriter sysv;
         codegenASTPrinter(asmBuffer, sysv).print(*cgProgram);
 
-        std::string base = inputSourcePath;
-        if (base.size() > 2 && base.compare(base.size() - 2, 2, ".c") == 0)
-            base.erase(base.size() - 2);
-        const std::string exePath = outputPath.empty() ? base : outputPath;
-        const std::string asmPath = exePath + ".s";
+        if (opts.stage == DriverStage::Codegen)
+        {
+            // --codegen: emit assembly to stdout (the test harness captures this).
+            std::cout << asmBuffer.str();
+            return 0;
+        }
 
-        std::ofstream asmOut(asmPath);
+        if (opts.stage == DriverStage::EmitAsm)
+        {
+            // -S: write the assembly to the output path ('-o -' means stdout).
+            if (opts.outputPath == "-")
+            {
+                std::cout << asmBuffer.str();
+                return 0;
+            }
+            const std::string asmPath = defaultOutputPath(opts);
+            std::ofstream asmOut(asmPath);
+            if (!asmOut.is_open())
+                throw std::runtime_error("failed to write assembly: " + asmPath);
+            asmOut << asmBuffer.str();
+            asmOut.close();
+            return 0;
+        }
+
+        // CompileObject (-c) / LinkExecutable (default): assemble the generated
+        // assembly from a unique temp file so parallel compiles never collide,
+        // then hand it to gcc. The guard removes the temp file on scope exit.
+        const std::string tmpAsmPath = makeUniqueTempAsmPath();
+        TempFileGuard tempAsmGuard(tmpAsmPath);
+
+        std::ofstream asmOut(tmpAsmPath);
         if (!asmOut.is_open())
-            throw std::runtime_error("failed to write assembly: " + asmPath);
+            throw std::runtime_error("failed to write assembly: " + tmpAsmPath);
         asmOut << asmBuffer.str();
         asmOut.close();
 
-        std::string command = "gcc " + asmPath + " -o " + exePath;
-        for (const std::string &lib : libs)
-            command += " " + lib;
+        std::string command = "gcc";
+        if (opts.stage == DriverStage::CompileObject)
+            command += " -c";
+        command += " " + shellQuote(tmpAsmPath) + " -o " + shellQuote(defaultOutputPath(opts));
+        // -L/-l are link-time-only options, so only the link step (not
+        // `gcc -c`) may receive them.
+        if (opts.stage == DriverStage::LinkExecutable)
+            for (const std::string &flag : opts.linkFlags)
+                command += " " + shellQuote(flag);
 
-        int gccStatus = std::system(command.c_str());
-        std::remove(asmPath.c_str());
+        const int gccStatus = std::system(command.c_str());
         if (gccStatus != 0)
         {
             std::cerr << "assemble/link step failed: " << command << "\n";
@@ -214,70 +261,35 @@ static int run(const std::string &inputSourcePath, const std::string &stage, boo
         }
         return 0;
     }
-
-    std::cerr << "unknown stage: --" << stage << "\n";
-    return 2;
 }
 
 int main(int argc, char **argv)
 {
-    std::string stage = "compile";
-    std::string path;
-    std::string outputPath;
-    std::vector<std::string> libs;
-    bool debugAST = false;
-    OptimizationFlags optFlags;
+    std::vector<std::string> args;
+    if (argc > 1)
+        args.reserve(static_cast<size_t>(argc - 1));
     for (int i = 1; i < argc; ++i)
+        args.emplace_back(argv[i]);
+
+    const DriverParseResult parsed = parseDriverArgs(args);
+    if (parsed.showHelp)
     {
-        std::string a = argv[i];
-        if (a == "--debugAST")
-            debugAST = true;
-        else if (a == "--optimize")
-            optFlags.foldConstants = optFlags.eliminateUnreachableCode = optFlags.propagateCopies =
-                optFlags.eliminateDeadStores = true;
-        else if (a == "--fold-constants")
-            optFlags.foldConstants = true;
-        else if (a == "--eliminate-unreachable-code")
-            optFlags.eliminateUnreachableCode = true;
-        else if (a == "--propagate-copies")
-            optFlags.propagateCopies = true;
-        else if (a == "--eliminate-dead-stores")
-            optFlags.eliminateDeadStores = true;
-        else if (a.rfind("--", 0) == 0)
-            stage = a.substr(2);
-        else if (a == "-o")
-        {
-            if (i + 1 >= argc)
-            {
-                std::cerr << "cc89: -o requires an argument\n";
-                return 1;
-            }
-            outputPath = argv[++i];
-        }
-        else if (a.rfind("-o", 0) == 0)
-            outputPath = a.substr(2);
-        else if (a.rfind("-l", 0) == 0)
-            libs.push_back(a);
-        else
-            path = a;
+        std::cout << driverUsage();
+        return 0;
     }
-    if (path.empty())
+    if (!parsed.ok())
     {
-        std::cerr << "Usage: cc89 [--lex|--parse|--validate|--tacky|--codegen|--compile] "
-                     "[--debugAST] "
-                     "[--optimize|--fold-constants|--eliminate-unreachable-code|"
-                     "--propagate-copies|--eliminate-dead-stores] "
-                     "[-o <out>] [-l<lib>...] <source.c>\n";
+        std::cerr << "cc89: error: " << parsed.error << "\n";
         return 1;
     }
 
     try
     {
-        return run(path, stage, debugAST, libs, optFlags, outputPath);
+        return run(parsed.options);
     }
     catch (const std::exception &e)
     {
-        std::cerr << path << ": error: " << e.what() << "\n";
+        std::cerr << parsed.options.inputPath << ": error: " << e.what() << "\n";
         return 1;
     }
 }

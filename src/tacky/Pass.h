@@ -1,4 +1,5 @@
 #pragma once
+#include "OptimizationFlags.h"
 #include "../cfg/CFG.h"
 #include "../support/RTTI.h"
 #include "ast/ASTNodes/TackyProgram.h"
@@ -20,20 +21,8 @@
 // Optimization
 // ---------------------------------------------------------------------------
 
-// Which passes are enabled. --optimize turns on all four; each pass also has its
-// own flag so they can be exercised in isolation.
-struct OptimizationFlags
-{
-    bool foldConstants = false;
-    bool eliminateUnreachableCode = false;
-    bool propagateCopies = false;
-    bool eliminateDeadStores = false;
-
-    bool any() const
-    {
-        return foldConstants || eliminateUnreachableCode || propagateCopies || eliminateDeadStores;
-    }
-};
+// OptimizationFlags (which passes are enabled) lives in its own tiny header so
+// the driver can share it without pulling in TACKY.
 
 // Classify TACKY instructions for the shared CFG builder (cfg/CFG.h): which instructions
 // open a block (labels) or end one (jumps, branches, returns), and a terminator's target.
