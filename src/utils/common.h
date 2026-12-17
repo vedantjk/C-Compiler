@@ -20,6 +20,10 @@ enum class BinaryOp
     BitwiseXor,
     LeftShift,
     RightShift,
+    // Codegen-only: logical (shr) right shift for unsigned operands. TACKY
+    // keeps BinaryOp::RightShift; codegen lowers it to UnsignedRightShift when
+    // the operand type is unsigned.
+    UnsignedRightShift,
     Equal,
     NotEqual,
     LessThan,

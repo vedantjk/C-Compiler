@@ -67,15 +67,18 @@ inline bool isVoidPointer(const std::shared_ptr<Type> &t)
 
 // A type is complete when an object of it has a known size. void is incomplete;
 // a struct is complete once its definition has been processed (a layout exists
-// for its resolved tag); an array is complete iff its element is (so void[3] and,
-// recursively, void[3][4] are incomplete).
+// for its resolved tag); an array is complete iff it has a known extent and
+// its element is (so void[3], int[], and recursively void[3][4] are incomplete).
 inline bool isComplete(const std::shared_ptr<Type> &t)
 {
     const TypeKind k = t->getKind();
     if (k == TypeKind::Void)
         return false;
     if (k == TypeKind::Array)
-        return isComplete(static_cast<const ArrayType *>(t.get())->getInner());
+    {
+        const auto *arr = static_cast<const ArrayType *>(t.get());
+        return !arr->isIncomplete() && isComplete(arr->getInner());
+    }
     if (k == TypeKind::Struct)
         return findStructLayout(static_cast<const StructType *>(t.get())->getName()) != nullptr;
     return true;
@@ -393,7 +396,10 @@ class SemanticAnalyzer
     // Reject array types whose element is incomplete, anywhere in a declared type.
     // The element of an array must have a known size, so void[3] is illegal — and
     // so are the nested forms void[3][4] and void(*)[3] reached through pointers,
-    // arrays, and function parameter/return types.
+    // arrays, and function parameter/return types. An unsized outermost dimension
+    // (`int a[]`, `int f(int m[])`) is legal — it decays to a pointer — but an
+    // omitted *inner* dimension (`int m[][]`) is not, because the element type
+    // int[] then has no known extent.
     void validateType(const std::shared_ptr<Type> &t, int line, int col)
     {
         if (const auto a = std::dynamic_pointer_cast<ArrayType>(t))
@@ -402,7 +408,10 @@ class SemanticAnalyzer
                 error(line, col,
                       "array element type must be complete, got " + a->getInner()->toString() +
                           ".");
-            validateType(a->getInner(), line, col);
+            // Descend only through a complete element: an incomplete element
+            // (int[], a void array) has no structure left to validate.
+            if (isComplete(a->getInner()))
+                validateType(a->getInner(), line, col);
         }
         else if (const auto p = std::dynamic_pointer_cast<PointerType>(t))
         {
@@ -599,7 +608,19 @@ class SemanticAnalyzer
                                          x->op == "/=" || x->op == "%=" || x->op == "&=" ||
                                          x->op == "^=" || x->op == "|=";
             const bool isShift = x->op == "<<=" || x->op == ">>=";
-            if (compoundInPlace && isPointer(lType))
+            if (isShift && isPointer(lType))
+            {
+                // Shifting a pointer is meaningless (rejected above); nothing to do.
+            }
+            else if (isShift)
+            {
+                // Shift counts keep their own type but travel as int, so ABI
+                // legalization always moves a 4-byte operand into %ecx.
+                x->rhs = convertTo(std::move(x->rhs), IntType::getInstance());
+                if (isCharacter(lType))
+                    x->computeType = IntType::getInstance();
+            }
+            else if (compoundInPlace && isPointer(lType))
             {
                 // Pointer compound assignment widens the offset to long (it is scaled
                 // by the element size in TACKY, like ordinary pointer arithmetic).
@@ -617,9 +638,22 @@ class SemanticAnalyzer
             }
             else if (compoundInPlace && (isInteger(lType) || isDouble(lType)))
             {
-                // A non-character arithmetic lhs brings the rhs to its own type so the
-                // in-place op runs at the lhs width.
-                x->rhs = convertTo(std::move(x->rhs), lType);
+                // A non-character arithmetic lhs. C89 3.3.16.2: the operator runs
+                // in the common type of the two operands (so `int /= unsigned`
+                // divides unsignedly, `int += double` computes in double). When
+                // the common type differs from the lhs, do the op in the common
+                // type and convert the result back (computeType); otherwise just
+                // bring the rhs to the lhs type.
+                const auto common = getCommonType(lType, rType);
+                if (!common->equals(*lType))
+                {
+                    x->rhs = convertTo(std::move(x->rhs), common);
+                    x->computeType = common;
+                }
+                else
+                {
+                    x->rhs = convertTo(std::move(x->rhs), lType);
+                }
             }
 
             x->resolvedType = x->lhs->resolvedType;
@@ -862,7 +896,7 @@ class SemanticAnalyzer
                               rType->toString() + ".");
                 }
 
-                if (!(isInteger(lType) && isInteger(rType)))
+                else if (!(isInteger(lType) && isInteger(rType)))
                 {
                     x->resolvedType = IntType::getInstance();
                 }
@@ -870,8 +904,12 @@ class SemanticAnalyzer
                 {
                     // Shift result is the (promoted) left operand's type; the shift
                     // count type is independent, so the operands are not brought to a
-                    // common type. A char left operand promotes to int.
+                    // common type. A char left operand promotes to int. The count is
+                    // widened to int so ABI legalization always moves a 4-byte
+                    // operand into %ecx (a wide/byte count would otherwise reach the
+                    // shift as movl %rax/%al, %ecx).
                     promote(x->left);
+                    x->right = convertTo(std::move(x->right), IntType::getInstance());
                     x->resolvedType = x->left->resolvedType;
                 }
                 else
@@ -1667,7 +1705,9 @@ class SemanticAnalyzer
             else if (op == "^")
                 out = l ^ r;
             else if (op == "<<")
-                out = l << r;
+                // Signed left shift overflows: shift in the unsigned long long
+                // domain so constant folding never hits C++ host UB.
+                out = static_cast<long long>(static_cast<unsigned long long>(l) << r);
             else if (op == ">>")
             {
                 if (uns)
@@ -1773,6 +1813,23 @@ class SemanticAnalyzer
     // Declare a variable with linkage/duration handling. Merges linked
     // redeclarations (file-scope vars, block-scope extern) into one symbol and
     // rejects conflicts; no-linkage locals follow the ordinary redeclaration rule.
+    // Are two array/object types compatible, treating an unsized outermost
+    // dimension (`T[]`) as compatible with any sized one (`T[N]`) when their
+    // inner element types match (C89 6.7.5.3: an array type is also compatible
+    // with one lacking the outermost bound). Conflicting complete sizes
+    // (T[3] vs T[4]) stay incompatible via ArrayType::equals.
+    static bool arrayTypesCompatible(const std::shared_ptr<Type> &a,
+                                     const std::shared_ptr<Type> &b)
+    {
+        if (a->equals(*b))
+            return true;
+        auto aArr = std::dynamic_pointer_cast<ArrayType>(a);
+        auto bArr = std::dynamic_pointer_cast<ArrayType>(b);
+        if (aArr && bArr && (aArr->isIncomplete() || bArr->isIncomplete()))
+            return aArr->getInner()->equals(*bArr->getInner());
+        return false;
+    }
+
     void declareVariable(VarDecl &var, bool fileScope, std::optional<StorageClass> sc, bool hasInit)
     {
         const std::string &name = var.name;
@@ -1810,7 +1867,7 @@ class SemanticAnalyzer
                               " at line " + std::to_string(g->line) + ").");
                     return;
                 }
-                if (!g->type->equals(*var.type))
+                if (!arrayTypesCompatible(g->type, var.type))
                     error(var.getLine(), var.getCol(),
                           "conflicting types for '" + name + "' (was " + g->type->toString() +
                               ", now " + var.type->toString() + ").");
@@ -1832,6 +1889,12 @@ class SemanticAnalyzer
                 {
                     g->tentative = true;
                 }
+                // Compatible redeclaration merging: `T[]` and `T[N]` (matching
+                // inner type) are the same object, so a complete T[N] seen after
+                // an incomplete T[] (or vice versa) completes the linked symbol's
+                // type for downstream use (decay, sizeof, the static image).
+                if (isComplete(var.type) && !isComplete(g->type))
+                    g->type = var.type;
                 var.symbol = g;
             }
             else
@@ -1884,68 +1947,271 @@ class SemanticAnalyzer
         var.symbol = sym;
     }
 
-    // Type-check (and, for automatic-duration objects, convert) an initializer
-    // against its target type. Brace lists recurse into array element types;
-    // multi-dimensional arrays nest. A list shorter than the array leaves the
-    // trailing elements implicitly zero. Leaf scalar initializers are already
-    // analyzed (by the analyzeExpr pass over the whole initializer), so here we
-    // only decay/convert them. Static initializers are validated but not
-    // materialized (their constants are folded separately for the data section).
-    void checkInitializer(const std::shared_ptr<Type> &targetType,
-                          std::unique_ptr<Expression> &init, bool isStatic, int line, int col)
+    // ------------------------------------------------------------------ //
+    // Initializer normalization (C89 3.5.7 brace elision).
+    //
+    // A braced list is normalized against its target type into a canonical
+    // nested InitExpr that mirrors the target, so the rest of the pipeline
+    // (static image builder, TACKY emitInitializer) can walk it without
+    // knowing about elided braces or redundant `{"str"}` wrappers. The
+    // normalization is built from three pieces:
+    //   consumeSubobject           consumes one element as one sub-object,
+    //   consumeAggregateFromCursor fills an aggregate from a flat cursor,
+    //   normalizeBraced            entry point for one braced list.
+    // ------------------------------------------------------------------ //
+
+    // Consume elements[idx] as one sub-object of type subT, advancing `idx`
+    // past everything the sub-object's initializer covers. `out` receives the
+    // (possibly rewrapped) initializer expression for the sub-object. Returns
+    // false after reporting a bad element.
+    bool consumeSubobject(const std::shared_ptr<Type> &subT,
+                          std::vector<std::unique_ptr<Expression>> &elements, size_t &idx,
+                          int line, int col, std::unique_ptr<Expression> &out)
     {
+        // Inspect the element BEFORE moving anything: moving it first would
+        // leave elements[idx] null when brace elision recurses into the same
+        // slot.
+        Expression *direct = elements[idx].get();
+
+        if (auto *sub = dyn_cast<InitExpr>(direct))
+        {
+            // char s[] = {"hi"}: a lone string literal in redundant braces
+            // fills a 1D char array — strip the braces.
+            if (const auto arr = std::dynamic_pointer_cast<ArrayType>(subT))
+            {
+                if (isCharacter(arr->getInner()) && sub->elements.size() == 1 &&
+                    isa<StringLiterals>(sub->elements[0].get()))
+                {
+                    out = std::move(sub->elements[0]);
+                    ++idx;
+                    return true;
+                }
+            }
+            // A braced sub-initializer: recursively normalize its own elements
+            // against the sub-object type (its braces are its only elements).
+            std::unique_ptr<Expression> taken = std::move(elements[idx++]);
+            auto *subList = cast<InitExpr>(taken.get());
+            auto subOut = normalizeBraced(subT, subList->elements, subList->getLine(),
+                                          subList->getCol());
+            if (!subOut)
+                return false;
+            out = std::move(subOut);
+            return true;
+        }
+
+        if (const auto arr = std::dynamic_pointer_cast<ArrayType>(subT))
+        {
+            // A string literal fills a 1D character array whole (plain or
+            // braced; braces were stripped above).
+            if (isCharacter(arr->getInner()) && isa<StringLiterals>(direct))
+            {
+                out = std::move(elements[idx++]);
+                return true;
+            }
+            // Brace elision into a sub-array: consume flat elements from the
+            // same outer list until the sub-array is full. An incomplete
+            // element type has no extent to fill.
+            if (arr->isIncomplete())
+            {
+                error(line, col,
+                      "cannot initialize array type " + subT->toString() +
+                          " with a scalar initializer.");
+                return false;
+            }
+            auto norm = consumeAggregateFromCursor(subT, elements, idx, direct->getLine(),
+                                                   direct->getCol());
+            if (!norm)
+                return false;
+            out = std::move(norm);
+            return true;
+        }
+
+        if (structLayoutOf(subT))
+        {
+            // A struct-typed expression fills a struct sub-object whole.
+            if (direct->resolvedType && direct->resolvedType->equals(*subT))
+            {
+                out = std::move(elements[idx++]);
+                return true;
+            }
+            // Brace elision: the struct's members come from the flat list.
+            auto norm = consumeAggregateFromCursor(subT, elements, idx, direct->getLine(),
+                                                   direct->getCol());
+            if (!norm)
+                return false;
+            out = std::move(norm);
+            return true;
+        }
+
+        // Scalar sub-object — including a pointer initialized by a string
+        // literal (decayArray + convertByAssignment/isAssignmentCompatible in
+        // checkInitializer handle `char *` vs `signed char *` there). Consume
+        // exactly this element.
+        out = std::move(elements[idx++]);
+        return true;
+    }
+
+    // Fill the aggregate `aggT` from `elements` starting at cursor `idx`,
+    // advancing it. A complete array consumes up to its length, an incomplete
+    // array consumes whatever remains, a struct consumes its members. Returns
+    // the canonical nested InitExpr (null after reporting an error).
+    std::unique_ptr<Expression> consumeAggregateFromCursor(const std::shared_ptr<Type> &aggT,
+                                                           std::vector<std::unique_ptr<Expression>> &elements,
+                                                           size_t &idx, int line, int col)
+    {
+        auto arr = std::dynamic_pointer_cast<ArrayType>(aggT);
+        const StructLayout *layout = arr ? nullptr : structLayoutOf(aggT);
+        const bool unbounded = arr && arr->isIncomplete();
+        const size_t limit =
+            unbounded ? 0 : arr ? arr->getSize() : layout->members.size();
+        size_t pos = 0; // sub-object position within this aggregate
+        std::vector<std::unique_ptr<Expression>> filled;
+        while (idx < elements.size() && (unbounded || pos < limit))
+        {
+            const std::shared_ptr<Type> subT =
+                arr ? arr->getInner() : layout->members[pos].type;
+            std::unique_ptr<Expression> sub;
+            if (!consumeSubobject(subT, elements, idx, line, col, sub))
+                return nullptr;
+            filled.push_back(std::move(sub));
+            ++pos;
+        }
+        auto norm = std::make_unique<InitExpr>(std::move(filled), line, col);
+        norm->resolvedType = aggT;
+        return norm;
+    }
+
+    // Normalize a braced list (already split into `elements`) against the
+    // target type, applying C89 3.5.7 brace-elision rules. Returns the
+    // canonical nested InitExpr for an aggregate target, the unwrapped element
+    // for a single-element list wrapping a scalar, or the string literal
+    // itself for `{"str"}` against a 1D char array. Null after reporting.
+    std::unique_ptr<Expression> normalizeBraced(const std::shared_ptr<Type> &targetType,
+                                                std::vector<std::unique_ptr<Expression>> &elements,
+                                                int line, int col)
+    {
+        // char s[4] = {"hi"}: a single string literal fills a 1D char array
+        // whole — return the string itself.
+        if (const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType))
+        {
+            if (isCharacter(arr->getInner()) && elements.size() == 1 &&
+                isa<StringLiterals>(elements[0].get()))
+                return std::move(elements[0]);
+        }
+
+        // A scalar target holds exactly one element (C89 allows `int x = {1};`).
+        if (!isArray(targetType) && !structLayoutOf(targetType))
+        {
+            if (elements.size() != 1)
+            {
+                error(line, col,
+                      "compound initializer cannot initialize scalar type " +
+                          targetType->toString() + ".");
+                return nullptr;
+            }
+            if (isa<InitExpr>(elements[0].get()))
+            {
+                error(line, col,
+                      "compound initializer cannot initialize scalar type " +
+                          targetType->toString() + ".");
+                return nullptr;
+            }
+            return std::move(elements[0]);
+        }
+
+        // Aggregate: walk the sub-objects with a cursor over the flat list;
+        // anything left over belongs to no sub-object.
+        size_t idx = 0;
+        auto norm = consumeAggregateFromCursor(targetType, elements, idx, line, col);
+        if (!norm)
+            return nullptr;
+        if (idx < elements.size())
+        {
+            error(line, col,
+                  "too many elements in initializer for " + targetType->toString() + ".");
+            return nullptr;
+        }
+        return norm;
+    }
+
+    // Check an initializer against its target type. A braced list is first
+    // normalized against the target (brace-elision rules, C89 3.5.7) into a
+    // canonical nested InitExpr mirroring the target; each child is then
+    // recursively checked against its (sub-)object type. Leaf expressions are
+    // decayed/converted to their (sub-)object type. Static initializers are
+    // validated but not materialized (their constants are folded separately
+    // for the data section). `alreadyNormalized` marks an initializer that was
+    // already normalized against this target by deduceUnsizedArrayInit.
+    void checkInitializer(const std::shared_ptr<Type> &targetType,
+                          std::unique_ptr<Expression> &init, bool isStatic, int line, int col,
+                          bool alreadyNormalized = false)
+    {
+        // The outermost aggregate initializer must be a braced list (or a
+        // string literal for a 1D char array; a struct-typed expression for a
+        // non-static struct, handled below). Normalize brace-elided lists into
+        // the canonical nested shape so the rest of the pipeline walks them
+        // unchanged.
+        if (!alreadyNormalized)
+        {
+            if (auto *initList = dyn_cast<InitExpr>(init.get()))
+            {
+                auto norm = normalizeBraced(targetType, initList->elements, line, col);
+                if (!norm)
+                    return;
+                init = std::move(norm);
+            }
+        }
+
         if (auto *initList = dyn_cast<InitExpr>(init.get()))
         {
+            if (const auto layout = structLayoutOf(targetType))
+            {
+                // Bind each initializer to the corresponding member; a short
+                // list leaves the trailing members zero-initialized.
+                if (initList->elements.size() > layout->members.size())
+                {
+                    error(line, col,
+                          "too many elements in initializer for " + targetType->toString() +
+                              ".");
+                    return;
+                }
+                for (size_t i = 0; i < initList->elements.size(); ++i)
+                    checkInitializer(layout->members[i].type, initList->elements[i], isStatic,
+                                     line, col, true);
+                initList->resolvedType = targetType;
+                return;
+            }
             if (const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType))
             {
                 if (initList->elements.size() > arr->getSize())
                 {
                     error(line, col,
-                          "too many elements in initializer for " + targetType->toString() + " (" +
-                              std::to_string(arr->getSize()) + " expected, " +
-                              std::to_string(initList->elements.size()) + " given).");
+                          "too many elements in initializer for " + targetType->toString() +
+                              ".");
                     return;
                 }
                 for (auto &element : initList->elements)
-                    checkInitializer(arr->getInner(), element, isStatic, line, col);
-                initList->resolvedType = targetType;
-                return;
-            }
-            if (const auto layout = structLayoutOf(targetType))
-            {
-                // Bind each initializer to the corresponding member; a short list
-                // leaves the trailing members zero-initialized.
-                if (initList->elements.size() > layout->members.size())
-                {
-                    error(line, col,
-                          "too many elements in initializer for " + targetType->toString() + " (" +
-                              std::to_string(layout->members.size()) + " expected, " +
-                              std::to_string(initList->elements.size()) + " given).");
-                    return;
-                }
-                for (size_t i = 0; i < initList->elements.size(); ++i)
-                    checkInitializer(layout->members[i].type, initList->elements[i], isStatic, line,
-                                     col);
+                    checkInitializer(arr->getInner(), element, isStatic, line, col, true);
                 initList->resolvedType = targetType;
                 return;
             }
             error(line, col,
-                  "compound initializer cannot initialize scalar type " + targetType->toString() +
-                      ".");
+                  "compound initializer cannot initialize scalar type " +
+                      targetType->toString() + ".");
             return;
         }
 
         // A single scalar initializer for this (sub-)object.
         if (const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType))
         {
-            // The only non-brace initializer an array accepts is a string literal
-            // initializing a character array.
+            // The only non-brace initializer an array accepts is a string
+            // literal initializing a character array.
             const auto *strLit = dyn_cast<StringLiterals>(init.get());
             if (strLit && isCharacter(arr->getInner()))
             {
-                // init->resolvedType is char[chars+1] (counting the null). The null
-                // may be dropped on an exact fit, so it's the character count that
-                // must not exceed the array length.
+                // init->resolvedType is char[chars+1] (counting the null). The
+                // null may be dropped on an exact fit, so it's the character
+                // count that must not exceed the array length.
                 const auto strArr = std::dynamic_pointer_cast<ArrayType>(init->resolvedType);
                 if (strArr && strArr->getSize() - 1 > arr->getSize())
                     error(line, col, "string literal too long for " + targetType->toString() + ".");
@@ -1967,8 +2233,8 @@ class SemanticAnalyzer
         init = decayArray(std::move(init));
         if (isStatic)
         {
-            // Conversions aren't materialized for static initializers; the constant
-            // was folded by the caller. Just validate assignability.
+            // Conversions aren't materialized for static initializers; the
+            // constant was folded by the caller. Just validate assignability.
             if (!isAssignmentCompatible(targetType, init.get()))
                 error(line, col,
                       "cannot initialize " + targetType->toString() + " with " +
@@ -1978,9 +2244,7 @@ class SemanticAnalyzer
         {
             init = convertByAssignment(std::move(init), targetType, line, col);
         }
-    }
-
-    // Fold a constant static initializer into its flat data image. Brace lists
+    }    // Fold a constant static initializer into its flat data image. Brace lists
     // recurse into element offsets and append a trailing Zero for any uninitialized
     // tail; scalar leaves are converted to the (sub-)object type.
     void buildStaticInits(const std::shared_ptr<Type> &targetType, const Expression *init,
@@ -2077,11 +2341,115 @@ class SemanticAnalyzer
                                    : StaticInit::i32(v));
     }
 
+    // Deduce the outer length of an unsized array `var.type` (an ArrayType with
+    // std::nullopt size) from its initializer, rewriting the initializer into
+    // the canonical nested shape for the now-complete type. Returns false
+    // (having reported) when the type or initializer is invalid.
+    bool deduceUnsizedArrayInit(VarDecl &variable)
+    {
+        auto arr = std::dynamic_pointer_cast<ArrayType>(variable.type);
+        const auto elem = arr->getInner();
+
+        // The element type must be complete: `int m[][] = ...` (element int[])
+        // has no extent to deduce inner dimensions against.
+        if (!isComplete(elem))
+        {
+            error(variable.getLine(), variable.getCol(),
+                  "array element type must be complete, got " + elem->toString() + ".");
+            return false;
+        }
+
+        analyzeExpr(*variable.initialization);
+        Expression *init = variable.initialization.get();
+
+        // char a[] = "hi";
+        const StringLiterals *strLit = dyn_cast<StringLiterals>(init);
+        if (strLit)
+        {
+            if (!isCharacter(elem))
+            {
+                error(variable.getLine(), variable.getCol(),
+                      "string literal cannot initialize non-character array " +
+                          variable.type->toString() + ".");
+                return false;
+            }
+            variable.type = std::make_shared<ArrayType>(elem, decodedLength(strLit->literal));
+            return true;
+        }
+
+        if (auto *braced = dyn_cast<InitExpr>(init))
+        {
+            // C89 forbids an empty initializer, so `{}` is rejected here.
+            if (braced->elements.empty())
+            {
+                error(variable.getLine(), variable.getCol(),
+                      "empty initializer lists are not allowed");
+                return false;
+            }
+            // char a[] = {"hi"}; — a lone string literal in redundant braces.
+            if (isCharacter(elem) && braced->elements.size() == 1 &&
+                isa<StringLiterals>(braced->elements[0].get()))
+            {
+                if (!isCharacter(elem))
+                {
+                    error(variable.getLine(), variable.getCol(),
+                          "string literal cannot initialize non-character array " +
+                              variable.type->toString() + ".");
+                    return false;
+                }
+                const auto *s = cast<StringLiterals>(braced->elements[0].get());
+                variable.initialization = std::move(braced->elements[0]);
+                variable.type = std::make_shared<ArrayType>(elem, decodedLength(s->literal));
+                return true;
+            }
+            // int a[] = {...}: normalize against the (unsized) element type,
+            // then deduce the outer length from the normalized list.
+            auto norm = normalizeBraced(variable.type, braced->elements,
+                                        variable.getLine(), variable.getCol());
+            if (!norm)
+                return false;
+            auto *normList = cast<InitExpr>(norm.get());
+            variable.type = std::make_shared<ArrayType>(elem, normList->elements.size());
+            normList->resolvedType = variable.type;
+            variable.initialization = std::move(norm);
+            return true;
+        }
+
+        // A scalar initializer cannot size an array (the string case is handled
+        // above; a non-1D element type rejects the string too).
+        error(variable.getLine(), variable.getCol(),
+              "cannot initialize array type " + variable.type->toString() +
+                  " with a scalar initializer.");
+        return false;
+    }
+
     void analyzeVarDecl(VarDecl &variable)
     {
         const bool fileScope = variable.global;
         const auto sc = variable.storageClass;
-        const bool hasInit = variable.initialization != nullptr;
+        bool hasInit = variable.initialization != nullptr;
+
+        // Resolve tags in the declared type first, so an unsized array whose
+        // element is a struct tag can be validated against its layout.
+        resolveTags(variable.type, variable.getLine(), variable.getCol());
+
+        // An unsized array (`int a[]`) with an initializer: deduce the outer
+        // length from the initializer and rewrite the declaration to the complete
+        // type BEFORE declaring the symbol, so the symbol's type and static image
+        // both carry the complete type. (A non-static char a[] = "hi"; has a
+        // runtime string copy, which stays an automatic object.)
+        const bool unsizedWithInit =
+            hasInit && (std::dynamic_pointer_cast<ArrayType>(variable.type) &&
+                        std::dynamic_pointer_cast<ArrayType>(variable.type)->isIncomplete());
+        if (unsizedWithInit)
+        {
+            if (deduceUnsizedArrayInit(variable))
+            {
+                // The deduced type is complete; carry it into the symbol below.
+            }
+            else
+                return;
+        }
 
         if (!fileScope && sc == StorageClass::Extern && hasInit)
             error(variable.getLine(), variable.getCol(),
@@ -2093,8 +2461,30 @@ class SemanticAnalyzer
         const bool staticDuration =
             variable.symbol && variable.symbol->duration == StorageDuration::Static;
 
+        // A pure extern declaration may keep an incomplete (unsized) type; the
+        // object itself is defined in another translation unit.
+        if (!isComplete(variable.type))
+        {
+            if (staticDuration && !hasInit && variable.symbol && sc == StorageClass::Extern)
+                return; // no data image: never emit a definition for it
+            if (!isVoid(variable.type))
+            {
+                error(variable.getLine(), variable.getCol(),
+                      "variable '" + variable.name + "' has incomplete type " +
+                          variable.type->toString() + ".");
+                return;
+            }
+        }
+
         if (variable.initialization)
         {
+            // A non-unsized initializer is analyzed here — after declareVariable
+            // put the symbol in scope, so a self-referencing initializer
+            // (`int a = a = 5;`, `&full` for the enclosing struct) resolves. An
+            // unsized array's initializer was already analyzed in the deduce
+            // step above (the symbol did not exist yet there).
+            if (!unsizedWithInit)
+                analyzeExpr(*variable.initialization);
             // An object with an initializer must have a complete type: a struct or
             // union with no known layout has no slots to initialize. (A bare
             // `extern struct s x;` with no initializer stays legal while s is
@@ -2108,16 +2498,17 @@ class SemanticAnalyzer
                 return;
             }
 
-            analyzeExpr(*variable.initialization);
-
             // Static-duration variables require a constant initializer.
             if (staticDuration && !isConstantInitializer(variable.initialization.get()))
                 error(variable.getLine(), variable.getCol(),
                       "initializer for '" + variable.name +
                           "' with static storage duration must be a constant expression.");
 
+            // The initializer was already analyzed (deduceUnsizedArrayInit ran
+            // analyzeExpr before rewriting the tree); checkInitializer only
+            // checks/converts the leaves against the (now complete) target type.
             checkInitializer(variable.type, variable.initialization, staticDuration,
-                             variable.getLine(), variable.getCol());
+                             variable.getLine(), variable.getCol(), unsizedWithInit);
 
             if (staticDuration && variable.symbol)
             {
@@ -2131,8 +2522,12 @@ class SemanticAnalyzer
         else if (staticDuration && variable.symbol && variable.symbol->staticInits.empty())
         {
             // No initializer: the whole object is zero (.bss), unless a defining
-            // declaration of the same object already supplied an image.
-            variable.symbol->staticInits = {StaticInit::zero(sizeOfType(variable.type))};
+            // declaration of the same object already supplied an image. Only a
+            // *defined* or tentative object gets an image; a pure extern does not.
+            const bool emitsData =
+                variable.symbol->defined || (variable.symbol->tentative && sc != StorageClass::Extern);
+            if (emitsData)
+                variable.symbol->staticInits = {StaticInit::zero(sizeOfType(variable.type))};
         }
     }
 

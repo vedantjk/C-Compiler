@@ -90,8 +90,9 @@ struct PointerDeclarator : DeclaratorNode
 struct ArrayDeclarator : DeclaratorNode
 {
     std::shared_ptr<DeclaratorNode> inner;
-    size_t size;
-    ArrayDeclarator(std::shared_ptr<DeclaratorNode> inner_, size_t size_)
+    // The dimension count, or std::nullopt for an unsized array (`int a[]`).
+    std::optional<size_t> size;
+    ArrayDeclarator(std::shared_ptr<DeclaratorNode> inner_, std::optional<size_t> size_)
         : inner(std::move(inner_)), size(size_)
     {
     }
@@ -494,6 +495,15 @@ class Parser
         while (peek() == LEFT_BRACKET)
         {
             consume();
+            if (peek() == RIGHT_BRACKET)
+            {
+                // An unsized dimension: `int a[]`. The count stays std::nullopt;
+                // semantic analysis deduces it from an initializer (or accepts a
+                // pure `extern int a[]` declaration).
+                consume();
+                node = std::make_shared<ArrayDeclarator>(std::move(node), std::nullopt);
+                continue;
+            }
             Token sz = expect(CONSTANT);
             expect(RIGHT_BRACKET);
             const size_t dim = isCharConstantLexeme(sz.lexeme)
@@ -579,7 +589,11 @@ class Parser
         if (auto p = std::dynamic_pointer_cast<PointerDeclarator>(node))
             return processDeclarator(p->inner, std::make_shared<PointerType>(baseType));
         if (auto a = std::dynamic_pointer_cast<ArrayDeclarator>(node))
-            return processDeclarator(a->inner, std::make_shared<ArrayType>(baseType, a->size));
+            return processDeclarator(
+                a->inner, a->size ? std::static_pointer_cast<Type>(
+                                      std::make_shared<ArrayType>(baseType, *a->size))
+                                  : std::static_pointer_cast<Type>(
+                                        std::make_shared<ArrayType>(baseType, std::nullopt)));
 
         auto f = std::dynamic_pointer_cast<FunDeclarator>(node);
         // The thing being declared as a function must be a plain identifier; a

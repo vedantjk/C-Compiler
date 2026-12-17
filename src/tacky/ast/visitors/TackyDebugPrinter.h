@@ -75,6 +75,11 @@ class TackyDebugPrinter
         case BinaryOp::RightShift:
             out << ">>";
             break;
+        case BinaryOp::UnsignedRightShift:
+            // Codegen-only; TACKY never carries it (it appears only after
+            // codegen rewrites an unsigned BinaryOp::RightShift).
+            out << ">>";
+            break;
         case BinaryOp::Equal:
             out << "==";
             break;

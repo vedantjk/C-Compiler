@@ -288,7 +288,8 @@ class RegisterAllocator
             use(*b->src);
             use(*b->dst);
             def(*b->dst);
-            if (b->op == BinaryOp::LeftShift || b->op == BinaryOp::RightShift)
+            if (b->op == BinaryOp::LeftShift || b->op == BinaryOp::RightShift ||
+                b->op == BinaryOp::UnsignedRightShift)
                 defs.insert(regKeyName(RegisterName::CX));
             break;
         }

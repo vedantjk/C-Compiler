@@ -361,9 +361,12 @@ struct SysVx86_64ABI : ABI
                     m->postStackFixInstruction = std::make_unique<MoveInstruction>(
                         reg(RegisterName::R11, b), std::move(dstcopy2), m->type);
                 }
-                else if ((m->op == BinaryOp::LeftShift || m->op == BinaryOp::RightShift) &&
+                else if ((m->op == BinaryOp::LeftShift || m->op == BinaryOp::RightShift ||
+                          m->op == BinaryOp::UnsignedRightShift) &&
                          !isImmediate(*m->src))
                 {
+                    // Non-immediate shift counts travel in %cl: move the count
+                    // there first (a 4-byte move into %ecx, whatever its width).
                     m->preStackFixInstruction = std::make_unique<MoveInstruction>(
                         std::move(m->src), reg(RegisterName::CX, 4));
                     m->src = reg(RegisterName::CX, 1);

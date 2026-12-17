@@ -375,8 +375,14 @@ class codegenDriver
 
         instructions.push_back(
             std::make_unique<MoveInstruction>(std::move(src1), std::move(dst1), dstType));
+        // Unsigned right shifts are logical: `>>` on an unsigned operand emits
+        // shr, on a signed operand it stays a (arithmetic) sar.
+        const BinaryOp binOp =
+            tackyBinary.op == BinaryOp::RightShift && isUnsignedCt(typeOf(tackyBinary.dst))
+                ? BinaryOp::UnsignedRightShift
+                : tackyBinary.op;
         instructions.push_back(std::make_unique<BinaryInstruction>(std::move(src2), std::move(dst2),
-                                                                   tackyBinary.op, dstType));
+                                                                   binOp, dstType));
     }
 
     void processTackyJump(const TackyJump &tackyJump,

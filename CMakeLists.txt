@@ -129,6 +129,45 @@ if(BUILD_TESTING)
         add_test(NAME cc89_codegen_${stem}
             COMMAND cc89 --codegen ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/${src})
     endforeach()
+
+    # Issue #3 regression suite: brace elision, unsized arrays, unsigned ops.
+    # Cross-platform like the rest: --validate/--codegen stop before gcc's
+    # assemble/link step, and the invalid fixtures must be rejected.
+    set(CC89_CORE_VALID
+        unsigned_ops.c
+        brace_elision.c
+        unsized_arrays.c)
+    set(CC89_CORE_INVALID
+        invalid_local_unsized.c
+        invalid_sizeof_unsized.c
+        invalid_inner_unsized.c
+        invalid_param_inner_unsized.c
+        invalid_brace_excess.c)
+
+    foreach(src IN LISTS CC89_CORE_VALID)
+        get_filename_component(stem ${src} NAME_WE)
+        add_test(NAME c89_core_validate_${stem}
+            COMMAND cc89 --validate ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/${src})
+        add_test(NAME c89_core_codegen_${stem}
+            COMMAND cc89 --codegen ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/${src})
+    endforeach()
+
+    foreach(src IN LISTS CC89_CORE_INVALID)
+        get_filename_component(stem ${src} NAME_WE)
+        add_test(NAME c89_core_invalid_${stem}
+            COMMAND cc89 --validate ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/${src})
+        set_tests_properties(c89_core_invalid_${stem} PROPERTIES WILL_FAIL TRUE)
+    endforeach()
+
+    # Assembly-content check: unsigned shifts must lower to shrl/shrq and
+    # unsigned division to divl, never to arithmetic shifts (sarl/sarq).
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME c89_core_unsigned_asm
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/check_unsigned_asm.py
+                    $<TARGET_FILE:cc89>)
+    endif()
 endif()
 
 # clang-format target. On Windows, hint the standalone LLVM install; on PATH-based

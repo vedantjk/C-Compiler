@@ -1,5 +1,6 @@
 #pragma once
 #include <memory>
+#include <optional>
 #include <string>
 
 // Kind tag for every concrete Type subclass. ORDER matters: characters are
@@ -361,16 +362,30 @@ class PointerType : public Type
 class ArrayType : public Type
 {
     std::shared_ptr<Type> inner;
-    size_t size;
+    std::optional<size_t> size;
 
   public:
+    // A complete array: a known element count. An incomplete (unsized) array —
+    // `int a[]` — carries std::nullopt; it is only usable via array-to-pointer
+    // decay until an initializer (or a compatible completed redeclaration)
+    // supplies a size.
     ArrayType(std::shared_ptr<Type> inner, size_t size)
         : Type(TypeKind::Array), inner(std::move(inner)), size(size)
     {
     }
+    ArrayType(std::shared_ptr<Type> inner, std::nullopt_t)
+        : Type(TypeKind::Array), inner(std::move(inner)), size(std::nullopt)
+    {
+    }
+
+    // True when the element count is unknown (`int a[]`).
+    [[nodiscard]] bool isIncomplete() const { return !size.has_value(); }
+
     [[nodiscard]] std::string toString() const override
     {
-        return inner->toString() + "[" + std::to_string(size) + "]";
+        if (isIncomplete())
+            return inner->toString() + "[]";
+        return inner->toString() + "[" + std::to_string(*size) + "]";
     }
     [[nodiscard]] std::shared_ptr<Type> getInner() const { return inner; }
 
@@ -383,7 +398,9 @@ class ArrayType : public Type
             return false;
         return inner->equals(*a->inner);
     }
-    [[nodiscard]] size_t getSize() const { return size; }
+    // An incomplete array has no known extent; callers must gate on
+    // isIncomplete() before relying on this.
+    [[nodiscard]] size_t getSize() const { return size.value_or(0); }
 
     static bool classof(TypeKind k) { return k == TypeKind::Array; }
 };

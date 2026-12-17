@@ -228,6 +228,10 @@ class codegenASTPrinter
         {
             out << "sar" << sfx;
         }
+        else if (op == BinaryOp::UnsignedRightShift)
+        {
+            out << "shr" << sfx;
+        }
     }
 
     void visit(const UnaryInstruction &node) const
