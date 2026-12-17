@@ -94,6 +94,23 @@ def library_sibling(f: Path) -> Path:
     return f.with_name(stem + "_client.c")
 
 
+# Test helpers: support files compiled alongside a test (or linked into it), never
+# standalone programs of their own. They live next to the tests they serve, so a
+# directory sweep would otherwise pick them up as tests.
+HELPER_NAMES = ("util.c", "target_shim.c", "exit.c")
+
+
+def _is_helper(f: Path) -> bool:
+    """True for committed support files that are not tests themselves.
+
+    Examples: chapter 20's util.c / target_shim.c / X_lib.c, and chapter 19's
+    exit.c (defines exit_wrapper for the non-terminating UCE tests).
+    """
+    return f.name in HELPER_NAMES or (
+        f.name.endswith("_lib.c") and len(f.name) > len("_lib.c")
+    )
+
+
 def run_proc(cmd, timeout, stdout=None, stderr=subprocess.DEVNULL):
     """Return (returncode, timed_out). returncode is None on timeout."""
     try:
@@ -194,7 +211,11 @@ def discover(stage: str, target: str | None, extra_credit: bool):
     cats = categories_for_stage(stage)
     if kind == "path":
         p: Path = val
-        files = [p] if p.is_file() else list(p.rglob("*.c"))
+        # An explicitly named single file is always honored, even if it looks like
+        # a helper; only directory sweeps skip helpers.
+        if p.is_file():
+            return [p]
+        files = [f for f in p.rglob("*.c") if not _is_helper(f)]
         return sorted(files, key=_sort_key)
     chapters = val  # set or None(all)
     roots = [NLSANDLER] + ([EXTRA_CREDIT] if extra_credit else [])
@@ -205,9 +226,9 @@ def discover(stage: str, target: str | None, extra_credit: bool):
             if not base.exists():
                 continue
             for f in base.rglob("*.c"):
-                # Chapter 20 test helpers compiled with the system compiler and linked
-                # in, not standalone tests.
-                if f.name in ("util.c", "target_shim.c") or f.name.endswith("_lib.c"):
+                # Support files (util.c / target_shim.c / exit.c / X_lib.c) are
+                # linked in by the tests they serve, not standalone tests.
+                if _is_helper(f):
                     continue
                 n = chapter_of(f)
                 if chapters is None or (n is not None and n in chapters):
@@ -270,6 +291,9 @@ def execute(f: Path, cc89: Path, art: Path, timeout: float, opt):
         "return_space_overlap.c": "return_space_address_overlap_linux.s",
         # chapter 19 UCE: a non-terminating program that exits via a helper.
         "infinite_loop.c": "exit_wrapper_linux.s",
+        # chapter 19 copy propagation: a program that terminates only by calling
+        # exit_wrapper, defined in the committed exit.c companion.
+        "static_not_always_live.c": "exit.c",
     }
     if f.name in helper_fixtures:
         helper = f.parent / helper_fixtures[f.name]
@@ -563,7 +587,11 @@ def cmd_stage(args) -> int:
         if act == "execute":
             ok, reason = execute(f, cc89, art, args.timeout, opt)
         else:
-            rc, to = run_proc([str(cc89), f"--{stage}", str(f)], args.timeout)
+            rc, to = run_proc(
+                [str(cc89), f"--{stage}", str(f)],
+                args.timeout,
+                stdout=subprocess.DEVNULL,
+            )
             if to:
                 ok, reason = False, "TIMEOUT"
             elif act == "expect0":

@@ -77,3 +77,8 @@ jobs:
 
       - name: Parser suite
         run: python3 tools/tt.py parse --no-build --cc89 build/cc89
+
+      # Frontend + codegen only: this runner does not execute gcc-built x86-64
+      # binaries on the ARM64 host, but `codegen` still validates every test.
+      - name: Codegen suite
+        run: python3 tools/tt.py codegen --no-build --cc89 build/cc89
