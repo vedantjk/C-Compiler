@@ -271,14 +271,17 @@ class TackyStore : public TackyInstruction
 
 // Store `src` into the aggregate object `dst` at byte `offset`. Used to fill array
 // elements during initialization; codegen lowers it to a mov into the object's
-// stack slot (or static data) at slot + offset.
+// stack slot (or static data) at slot + offset. `dst` is a self-typed TackyVar:
+// it carries the object's isStatic/objSize/objAlign/structTag so codegen can size
+// and align the object's slot from this (often the only) reference to it — a
+// brace-initialized struct is otherwise referenced by nothing else.
 class TackyCopyToOffset : public TackyInstruction
 {
   public:
     TackyVal src;
-    std::string dst;
+    TackyVar dst;
     int offset;
-    TackyCopyToOffset(int line_, int col_, TackyVal src_, std::string dst_, int offset_)
+    TackyCopyToOffset(int line_, int col_, TackyVal src_, TackyVar dst_, int offset_)
         : TackyInstruction(TackyKind::CopyToOffset, line_, col_), src(std::move(src_)),
           dst(std::move(dst_)), offset(offset_)
     {

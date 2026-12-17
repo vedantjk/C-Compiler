@@ -913,8 +913,16 @@ class codegenDriver
     {
         auto src = tackyValToOperand(copy.src);
         const AssemblyType type = assemblyTypeOf(copy.src);
-        instructions.push_back(std::make_unique<MoveInstruction>(
-            std::move(src), std::make_unique<PseudoMem>(copy.dst, copy.offset, type), type));
+        // The destination's self-typed TackyVar carries the object's slot facts,
+        // so a brace-initialized aggregate (whose only references are these
+        // CopyToOffset stores) is still sized/aligned by its full object size.
+        auto dst = std::make_unique<PseudoMem>(copy.dst.name, copy.offset, type);
+        dst->isStatic = copy.dst.isStatic;
+        dst->objSize = copy.dst.objSize;
+        dst->objAlign = copy.dst.objAlign;
+        dst->structTag = copy.dst.structTag;
+        instructions.push_back(
+            std::make_unique<MoveInstruction>(std::move(src), std::move(dst), type));
     }
 
     void processTackyInstructions(

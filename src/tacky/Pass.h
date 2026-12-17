@@ -666,7 +666,7 @@ inline void propagateCopies(CFG &cfg, bool &changed)
             killAliased(cur);
             return;
         case TackyKind::CopyToOffset:
-            killByName(cur, cast<TackyCopyToOffset>(instr)->dst);
+            killByName(cur, cast<TackyCopyToOffset>(instr)->dst.name);
             return;
         default:
             if (auto def = defVarName(instr))

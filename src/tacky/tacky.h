@@ -943,28 +943,32 @@ class TackyDriver
     }
 
     // Zero `nbytes` of object `dst` starting at `offset`, in quadword, longword,
-    // then byte chunks (char arrays leave sub-4 tails).
+    // then byte chunks (char arrays leave sub-4 tails). Every store self-types its
+    // destination object from varInfo so codegen can size/align the object's slot.
     void emitZeroFill(const std::string &dst, long long offset, long long nbytes, int line, int col,
                       std::vector<std::unique_ptr<TackyInstruction>> &instructions)
     {
         while (nbytes >= 8)
         {
             instructions.push_back(std::make_unique<TackyCopyToOffset>(
-                line, col, TackyConstant(0, ConstantType::LONG), dst, static_cast<int>(offset)));
+                line, col, TackyConstant(0, ConstantType::LONG), stampedVar(dst, ConstantType::LONG),
+                static_cast<int>(offset)));
             offset += 8;
             nbytes -= 8;
         }
         while (nbytes >= 4)
         {
             instructions.push_back(std::make_unique<TackyCopyToOffset>(
-                line, col, TackyConstant(0, ConstantType::INT), dst, static_cast<int>(offset)));
+                line, col, TackyConstant(0, ConstantType::INT), stampedVar(dst, ConstantType::INT),
+                static_cast<int>(offset)));
             offset += 4;
             nbytes -= 4;
         }
         while (nbytes >= 1)
         {
             instructions.push_back(std::make_unique<TackyCopyToOffset>(
-                line, col, TackyConstant(0, ConstantType::SCHAR), dst, static_cast<int>(offset)));
+                line, col, TackyConstant(0, ConstantType::SCHAR),
+                stampedVar(dst, ConstantType::SCHAR), static_cast<int>(offset)));
             offset += 1;
             nbytes -= 1;
         }
@@ -1037,7 +1041,8 @@ class TackyDriver
                     instructions.push_back(std::make_unique<TackyCopyToOffset>(
                         s->getLine(), s->getCol(),
                         TackyConstant(static_cast<unsigned char>(bytes[i]), ConstantType::SCHAR),
-                        dst, static_cast<int>(offset + static_cast<long long>(i))));
+                        stampedVar(dst, ConstantType::SCHAR),
+                        static_cast<int>(offset + static_cast<long long>(i))));
                 const long long total = sizeOfType(targetType);
                 emitZeroFill(dst, offset + static_cast<long long>(bytes.size()),
                              total - static_cast<long long>(bytes.size()), s->getLine(),
@@ -1048,7 +1053,8 @@ class TackyDriver
 
         auto val = processExpression(init, instructions);
         instructions.push_back(std::make_unique<TackyCopyToOffset>(
-            init->getLine(), init->getCol(), val, dst, static_cast<int>(offset)));
+            init->getLine(), init->getCol(), val, stampedVar(dst, typeOf(val)),
+            static_cast<int>(offset)));
     }
 
     void processReturnStmt(const ReturnStmt &returnStmt,

@@ -135,11 +135,13 @@ if(BUILD_TESTING)
     # assemble/link step, and the invalid fixtures must be rejected.
     # Issue #14 adds the static address-constant pointer initializers
     # (static_ptr_init.c) and their rejection case (invalid_static_local_addr.c).
+    # Issue #15 adds the stack-slot overlap regression (struct_stack_slot.c).
     set(CC89_CORE_VALID
         unsigned_ops.c
         brace_elision.c
         unsized_arrays.c
-        static_ptr_init.c)
+        static_ptr_init.c
+        struct_stack_slot.c)
     set(CC89_CORE_INVALID
         invalid_local_unsized.c
         invalid_sizeof_unsized.c
@@ -176,6 +178,12 @@ if(BUILD_TESTING)
         add_test(NAME c89_core_static_ptr_asm
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/check_static_ptr_asm.py
+                    $<TARGET_FILE:cc89>)
+        # Issue #15: brace-initialized automatic structs must get a full-size,
+        # properly aligned stack slot that never overlaps a neighboring local.
+        add_test(NAME c89_core_struct_stack_asm
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/check_struct_stack_asm.py
                     $<TARGET_FILE:cc89>)
     endif()
 endif()
