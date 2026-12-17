@@ -1783,8 +1783,192 @@ class SemanticAnalyzer
         }
     }
 
+    // Fold a static-duration *object designator* — the base of a member access
+    // or an array subscript — into (label, byte offset). Accepts static
+    // variables of any type, nested members (`&s.inner.m`), and subscripts
+    // into static arrays (`&arr[i].m`). A pointer variable's *value* is not
+    // known at translation time and automatic objects have no label, so
+    // neither folds; callers only reach this from validated member/subscript
+    // bases.
+    bool foldStaticObjectAddr(const Expression *e, std::string &label, long long &offset)
+    {
+        if (const auto *v = dyn_cast<VariableExpr>(e))
+        {
+            if (!v->symbol || v->symbol->duration != StorageDuration::Static)
+                return false;
+            label = v->symbol->uniqueName;
+            offset = 0;
+            return true;
+        }
+        if (const auto *m = dyn_cast<MemberExpr>(e); m && !m->isArrow)
+        {
+            std::string base;
+            long long baseOff;
+            if (!foldStaticObjectAddr(m->object.get(), base, baseOff))
+                return false;
+            const StructLayout *layout = structLayoutOf(m->object->resolvedType);
+            if (!layout)
+                return false;
+            for (const auto &mem : layout->members)
+                if (mem.name == m->field)
+                {
+                    label = std::move(base);
+                    offset = baseOff + mem.offset;
+                    return true;
+                }
+            return false;
+        }
+        if (const auto *sub = dyn_cast<SubscriptExpr>(e))
+        {
+            // arr[i]: the (decayed) base is an address expression (&arr,
+            // &m[1], &s.arr); scale the constant index by the element size.
+            std::string base;
+            long long baseOff;
+            if (!foldStaticAddr(sub->lvalue.get(), base, baseOff))
+                return false;
+            long long idx;
+            if (!evalConstInt(sub->index.get(), idx))
+                return false;
+            const auto ptr = std::dynamic_pointer_cast<PointerType>(sub->lvalue->resolvedType);
+            if (!ptr)
+                return false;
+            label = std::move(base);
+            offset = baseOff + idx * sizeOfType(ptr->getInner());
+            return true;
+        }
+        return false;
+    }
+
+    // Fold a static *address constant* — an expression whose value is the
+    // address of a static-duration object, known at translation time — into
+    // (label, byte offset): `&obj`, a decayed array designator, `&a[i]`,
+    // `&s.m`, `addr ± constant`, and pointer-to-pointer casts of those.
+    // Everything else (automatic objects, pointer-variable values, runtime
+    // expressions) folds to false, keeping non-constant static initializers
+    // rejected.
+    bool foldStaticAddr(const Expression *e, std::string &label, long long &offset)
+    {
+        switch (e->getKind())
+        {
+        case NodeKind::VariableExpr:
+        {
+            // A bare array designator decays to &array[0]. Only arrays qualify
+            // here: a bare scalar/struct/pointer variable denotes its object's
+            // *contents*, not its address (`&obj` is handled below).
+            const auto *v = cast<VariableExpr>(e);
+            if (!v->symbol || v->symbol->duration != StorageDuration::Static ||
+                !isArray(v->resolvedType))
+                return false;
+            label = v->symbol->uniqueName;
+            offset = 0;
+            return true;
+        }
+        case NodeKind::UnaryExpr:
+        {
+            const auto *u = cast<UnaryExpr>(e);
+            if (u->op != "&")
+                return false;
+            const Expression *op = u->operand.get();
+            if (const auto *v = dyn_cast<VariableExpr>(op))
+            {
+                // &obj: any static-duration object, scalar or aggregate.
+                if (!v->symbol || v->symbol->duration != StorageDuration::Static)
+                    return false;
+                label = v->symbol->uniqueName;
+                offset = 0;
+                return true;
+            }
+            if (const auto *sub = dyn_cast<SubscriptExpr>(op))
+            {
+                // &a[i]: the base must be a static array object. A pointer
+                // variable's value is not an address constant, and foldStaticAddr
+                // only folds array designators / &array bare, so `p[i]` on a
+                // pointer variable p is rejected here.
+                std::string base;
+                long long baseOff;
+                if (!foldStaticAddr(sub->lvalue.get(), base, baseOff))
+                    return false;
+                long long idx;
+                if (!evalConstInt(sub->index.get(), idx))
+                    return false;
+                const auto ptr = std::dynamic_pointer_cast<PointerType>(sub->lvalue->resolvedType);
+                if (!ptr)
+                    return false;
+                label = std::move(base);
+                offset = baseOff + idx * sizeOfType(ptr->getInner());
+                return true;
+            }
+            if (const auto *m = dyn_cast<MemberExpr>(op); m && !m->isArrow)
+            {
+                // &s.m / &s.inner.m / &arr[i].m: static object + member offset.
+                // (`p->m` loads p's value, so it is never an address constant.)
+                std::string base;
+                long long baseOff;
+                if (!foldStaticObjectAddr(m->object.get(), base, baseOff))
+                    return false;
+                const StructLayout *layout = structLayoutOf(m->object->resolvedType);
+                if (!layout)
+                    return false;
+                for (const auto &mem : layout->members)
+                    if (mem.name == m->field)
+                    {
+                        label = std::move(base);
+                        offset = baseOff + mem.offset;
+                        return true;
+                    }
+                return false;
+            }
+            return false;
+        }
+        case NodeKind::BinaryExpr:
+        {
+            const auto *b = cast<BinaryExpr>(e);
+            if (b->binaryOp != "+" && b->binaryOp != "-")
+                return false;
+            // addr ± constant: scale the integer by the pointee size. Both
+            // orders are accepted for '+' (int + ptr is legal C); '-' only
+            // with the pointer on the left.
+            std::string base;
+            long long baseOff;
+            long long idx;
+            if (foldStaticAddr(b->left.get(), base, baseOff) && evalConstInt(b->right.get(), idx))
+            {
+                const auto ptr = std::dynamic_pointer_cast<PointerType>(b->left->resolvedType);
+                if (!ptr)
+                    return false;
+                label = std::move(base);
+                offset = baseOff + (b->binaryOp == "+" ? idx : -idx) * sizeOfType(ptr->getInner());
+                return true;
+            }
+            if (b->binaryOp == "+" && evalConstInt(b->left.get(), idx) &&
+                foldStaticAddr(b->right.get(), base, baseOff))
+            {
+                const auto ptr = std::dynamic_pointer_cast<PointerType>(b->right->resolvedType);
+                if (!ptr)
+                    return false;
+                label = std::move(base);
+                offset = baseOff + idx * sizeOfType(ptr->getInner());
+                return true;
+            }
+            return false;
+        }
+        case NodeKind::CastExpr:
+        {
+            // Pointer-to-pointer casts (including void *) preserve the address;
+            // a cast to an integer type is no longer an address constant.
+            const auto *c = cast<CastExpr>(e);
+            if (!isPointer(c->type) || !c->operand || !isPointer(c->operand->resolvedType))
+                return false;
+            return foldStaticAddr(c->operand.get(), label, offset);
+        }
+        default:
+            return false;
+        }
+    }
+
     // Is `e` a valid initializer for a static-duration object? Integer constant
-    // expressions, string literals, null, address-of-a-name, and constant
+    // expressions, string literals, null, static address constants (&var, decayed
+    // arrays, &a[i], &s.m, addr ± constant, pointer casts), and constant
     // brace lists qualify; anything with a runtime value does not.
     bool isConstantInitializer(const Expression *e)
     {
@@ -1798,8 +1982,10 @@ class SemanticAnalyzer
             return true;
         if (isNullPointerConstant(e))
             return true;
-        if (const auto *u = dyn_cast<UnaryExpr>(e); u && u->op == "&")
-            return isa<VariableExpr>(u->operand.get());
+        std::string label;
+        long long offset;
+        if (foldStaticAddr(e, label, offset))
+            return true;
         if (const auto *in = dyn_cast<InitExpr>(e))
         {
             for (const auto &el : in->elements)
@@ -2305,6 +2491,20 @@ class SemanticAnalyzer
             if (const auto *s = dyn_cast<StringLiterals>(u->operand.get()))
             {
                 out.push_back(StaticInit::ptrString(decodeStringLiteral(s->literal)));
+                return;
+            }
+        }
+
+        // A static address constant (&x, a decayed static array, &a[i], &s.m,
+        // addr ± constant, pointer casts): a pointer into the named static
+        // object's image, with any constant byte offset folded in.
+        if (isPointer(targetType))
+        {
+            std::string label;
+            long long offset = 0;
+            if (foldStaticAddr(init, label, offset))
+            {
+                out.push_back(StaticInit::ptrLabel(std::move(label), offset));
                 return;
             }
         }

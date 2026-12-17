@@ -107,7 +107,8 @@ struct AsmWriter
     virtual void emitInitZero(std::ostream &out, int bytes) const = 0;
     virtual void emitInitString(std::ostream &out, const std::string &body,
                                 bool nullTerminated) const = 0;
-    virtual void emitInitPointerLabel(std::ostream &out, const std::string &label) const = 0;
+    virtual void emitInitPointerLabel(std::ostream &out, const std::string &label,
+                                      long long offset) const = 0;
 
     // End-of-file marker (e.g. .note.GNU-stack on ELF targets)
     virtual void emitFileEpilogue(std::ostream &out) const = 0;
@@ -400,9 +401,17 @@ struct SysVAsmWriter : AsmWriter
         out << (nullTerminated ? "    .asciz \"" : "    .ascii \"") << body << "\"\n";
     }
 
-    void emitInitPointerLabel(std::ostream &out, const std::string &label) const override
+    void emitInitPointerLabel(std::ostream &out, const std::string &label,
+                              long long offset) const override
     {
-        out << "    .quad " << label << "\n";
+        // gas accepts `symbol`, `symbol+const`, and `symbol-const` as one
+        // relocation-friendly expression; a zero offset stays a bare label.
+        if (offset == 0)
+            out << "    .quad " << label << "\n";
+        else if (offset > 0)
+            out << "    .quad " << label << "+" << offset << "\n";
+        else
+            out << "    .quad " << label << offset << "\n"; // offset carries its own '-'
     }
 
     void emitFileEpilogue(std::ostream &out) const override

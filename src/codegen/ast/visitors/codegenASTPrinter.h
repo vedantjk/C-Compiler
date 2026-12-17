@@ -102,7 +102,7 @@ class codegenASTPrinter
                 // Should have been rewritten to PointerLabel in TACKY.
                 throw std::runtime_error("unresolved PointerString static initializer");
             case StaticInit::Kind::PointerLabel:
-                wr.emitInitPointerLabel(out, si.strVal);
+                wr.emitInitPointerLabel(out, si.strVal, si.intVal);
                 break;
             }
         }

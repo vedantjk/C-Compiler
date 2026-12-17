@@ -133,16 +133,20 @@ if(BUILD_TESTING)
     # Issue #3 regression suite: brace elision, unsized arrays, unsigned ops.
     # Cross-platform like the rest: --validate/--codegen stop before gcc's
     # assemble/link step, and the invalid fixtures must be rejected.
+    # Issue #14 adds the static address-constant pointer initializers
+    # (static_ptr_init.c) and their rejection case (invalid_static_local_addr.c).
     set(CC89_CORE_VALID
         unsigned_ops.c
         brace_elision.c
-        unsized_arrays.c)
+        unsized_arrays.c
+        static_ptr_init.c)
     set(CC89_CORE_INVALID
         invalid_local_unsized.c
         invalid_sizeof_unsized.c
         invalid_inner_unsized.c
         invalid_param_inner_unsized.c
-        invalid_brace_excess.c)
+        invalid_brace_excess.c
+        invalid_static_local_addr.c)
 
     foreach(src IN LISTS CC89_CORE_VALID)
         get_filename_component(stem ${src} NAME_WE)
@@ -166,6 +170,12 @@ if(BUILD_TESTING)
         add_test(NAME c89_core_unsigned_asm
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/check_unsigned_asm.py
+                    $<TARGET_FILE:cc89>)
+        # Issue #14: static pointer initializers must emit .quad <label>[+/-offset]
+        # images, never a silently zero-initialized pointer.
+        add_test(NAME c89_core_static_ptr_asm
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/check_static_ptr_asm.py
                     $<TARGET_FILE:cc89>)
     endif()
 endif()

@@ -40,6 +40,11 @@ struct StaticInit
         // string into a labeled constant and rewrites it to `PointerLabel` (the
         // label in `strVal`), which the emitter writes as `.quad <label>`.
         PointerString,
+        // An 8-byte pointer to a named static object: `strVal` is the object's
+        // asm label and `intVal` the byte offset into it (0 for a plain address;
+        // emitted as `.quad <label>[+/-<intVal>]` for constant offsets such as
+        // &a[2], &s.field, or p + n). Produced by semantic analysis for static
+        // address-constant initializers (&var, decayed arrays, etc.).
         PointerLabel
     } kind;
     long long intVal = 0;
@@ -66,10 +71,11 @@ struct StaticInit
         s.strVal = std::move(bytes);
         return s;
     }
-    static StaticInit ptrLabel(std::string label)
+    static StaticInit ptrLabel(std::string label, long long offset = 0)
     {
         StaticInit s{Kind::PointerLabel, 0, 0.0, 0};
         s.strVal = std::move(label);
+        s.intVal = offset;
         return s;
     }
 };
