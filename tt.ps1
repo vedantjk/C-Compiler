@@ -31,5 +31,5 @@ if ($Rest.Count -ge 1 -and $Rest[0] -eq 'build-image') {
     exit $LASTEXITCODE
 }
 
-docker run --rm -v "${repo}:/work" cc89-test @Rest
+docker run --rm -v "${repo}:/work" cc89-test python3 tools/tt.py @Rest
 exit $LASTEXITCODE

@@ -1,6 +1,10 @@
+# CMake build directories: build/, build-*/ (build-docker/, build-check/, ...)
+# and any ad-hoc scratch tree such as build_cc89.
 build/
+build-*/
+build_cc89
+build_cc89/
 cmake-build-*/
-build-docker/
 .cache/
 compile_commands.json
 *.o

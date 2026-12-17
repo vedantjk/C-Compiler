@@ -8,6 +8,27 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Compiler warnings
 add_compile_options(-Wall -Wextra -Wpedantic)
 
+# Optional sanitizers (CI runs a dedicated ASan+UBSan build). They need the
+# frame pointer for readable stack traces, so it is enabled alongside them.
+option(CC_SANITIZE_ASAN "Build cc89/test_lexer with AddressSanitizer" OFF)
+option(CC_SANITIZE_UBSAN "Build cc89/test_lexer with UndefinedBehaviorSanitizer" OFF)
+
+if(CC_SANITIZE_ASAN OR CC_SANITIZE_UBSAN)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        message(WARNING
+            "CC_SANITIZE_ASAN/CC_SANITIZE_UBSAN need a GNU or Clang-like compiler; "
+            "the sanitizer flags are ignored.")
+    else()
+        set(CC89_SANITIZER_FLAGS -fno-omit-frame-pointer -g)
+        if(CC_SANITIZE_ASAN)
+            list(APPEND CC89_SANITIZER_FLAGS -fsanitize=address)
+        endif()
+        if(CC_SANITIZE_UBSAN)
+            list(APPEND CC89_SANITIZER_FLAGS -fsanitize=undefined -fno-sanitize-recover=all)
+        endif()
+    endif()
+endif()
+
 # All compiler sources: every .cpp under src/, excluding test files (which
 # carry their own main()). CONFIGURE_DEPENDS re-scans for added/removed files
 # on each build, so this never needs hand-editing again.
@@ -25,6 +46,60 @@ add_executable(test_lexer
     src/utils/diagnostic.cpp
 )
 target_include_directories(test_lexer PRIVATE ${CMAKE_SOURCE_DIR}/src/lexer)
+
+# Apply the sanitizer flags to every build target.
+if(CC89_SANITIZER_FLAGS)
+    foreach(tgt IN ITEMS cc89 test_lexer)
+        target_compile_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
+        target_link_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
+    endforeach()
+endif()
+
+# --------------------------------------------------------------------------- #
+# CTest
+#
+# The suite must run identically on Linux x86-64 and macOS ARM64, so the cc89
+# smoke tests only use --parse/--codegen: both stop before the gcc assemble/
+# link step and never execute x86-64 host tooling.
+# --------------------------------------------------------------------------- #
+include(CTest)
+
+if(BUILD_TESTING)
+    add_test(NAME test_lexer COMMAND $<TARGET_FILE:test_lexer>)
+
+    # Benchmarks that parse cleanly today, and (separately) the subset that also
+    # survives the whole front-to-codegen path. Bump these as the compiler grows.
+    set(CC89_PARSE_SOURCES
+        basic.c
+        basic2.c
+        binarytree.c
+        linkedlist.c
+        mixed.c
+        powmod.c
+        primes.c
+        simple1.c
+        simple2.c
+        thermopylae.c)
+    set(CC89_CODEGEN_SOURCES
+        basic.c
+        basic2.c
+        mixed.c
+        primes.c
+        simple1.c
+        thermopylae.c)
+
+    foreach(src IN LISTS CC89_PARSE_SOURCES)
+        get_filename_component(stem ${src} NAME_WE)
+        add_test(NAME cc89_parse_${stem}
+            COMMAND cc89 --parse ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/${src})
+    endforeach()
+
+    foreach(src IN LISTS CC89_CODEGEN_SOURCES)
+        get_filename_component(stem ${src} NAME_WE)
+        add_test(NAME cc89_codegen_${stem}
+            COMMAND cc89 --codegen ${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/${src})
+    endforeach()
+endif()
 
 # clang-format target. On Windows, hint the standalone LLVM install; on PATH-based
 # systems (Linux/CI) the hint is harmlessly ignored.
