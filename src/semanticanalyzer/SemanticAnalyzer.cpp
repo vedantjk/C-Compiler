@@ -812,7 +812,7 @@ void SemanticAnalyzer::analyzeFunction(Function &node)
         param.name = paramSymbol->uniqueName;
     }
 
-    if (node.name == "main")
+    if (node.name == "main" && node.statements)
     {
         auto &stmts = node.statements->statements;
         if (stmts.empty() || !isa<ReturnStmt>(stmts.back().get()))

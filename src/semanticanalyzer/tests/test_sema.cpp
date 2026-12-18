@@ -124,6 +124,14 @@ void testStaticAddressConstantFolding()
     CC_CHECK(pa->symbol->staticInits[0].intVal == 8);
 }
 
+void testForwardDeclaredMain()
+{
+    // Regression test for Issue #25: forward declaration of main() has
+    // node.statements == nullptr and must not segfault.
+    auto r = analyzeSource("int main(void);\nint main(void) { return 0; }\n");
+    CC_CHECK(!r->diag.hasErrors());
+}
+
 void testTypeContextIsolationAcrossCompiles()
 {
     auto r1 = analyzeSource("struct S { int x; };\nint main(void) { struct S s; return 0; }\n");
@@ -145,6 +153,7 @@ int main()
     testInvalidStaticInitializersDoNotCrash();
     testUnsizedArraysAndBraceElision();
     testStaticAddressConstantFolding();
+    testForwardDeclaredMain();
     testTypeContextIsolationAcrossCompiles();
     std::cout << "test_sema: all assertions passed\n";
     return 0;
