@@ -605,7 +605,7 @@ class TackyDriver
     }
 
     TackyVal processVariableExpr(const VariableExpr *variableExpr,
-                                 std::vector<std::unique_ptr<TackyInstruction>> &instructions)
+                                 std::vector<std::unique_ptr<TackyInstruction>> & /*instructions*/)
     {
         const std::string &name =
             variableExpr->symbol ? variableExpr->symbol->uniqueName : variableExpr->name;
@@ -936,7 +936,7 @@ class TackyDriver
     }
 
     TackyVal processVarDecl(const VarDecl &varDecl,
-                            std::vector<std::unique_ptr<TackyInstruction>> &instructions)
+                            std::vector<std::unique_ptr<TackyInstruction>> & /*instructions*/)
     {
         return TackyVar(varDecl.symbol ? varDecl.symbol->uniqueName : varDecl.name,
                         returnConstantType(varDecl.type));

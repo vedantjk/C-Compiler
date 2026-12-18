@@ -16,5 +16,5 @@ class FloatingLiterals : public Expression
 
     static bool classof(NodeKind k) { return k == NodeKind::FloatingLiterals; }
 
-    void print(std::ostream &out, int tab) const override { out << value; }
+    void print(std::ostream &out, int /*tab*/) const override { out << value; }
 };

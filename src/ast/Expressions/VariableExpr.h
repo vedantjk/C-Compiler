@@ -15,5 +15,5 @@ class VariableExpr : public Expression
 
     static bool classof(NodeKind k) { return k == NodeKind::VariableExpr; }
 
-    void print(std::ostream &out, int tab) const override { out << name; }
+    void print(std::ostream &out, int /*tab*/) const override { out << name; }
 };

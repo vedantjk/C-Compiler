@@ -14,5 +14,5 @@ class StringLiterals : public Expression
 
     static bool classof(NodeKind k) { return k == NodeKind::StringLiterals; }
 
-    void print(std::ostream &out, int tab) const override { out << literal; }
+    void print(std::ostream &out, int /*tab*/) const override { out << literal; }
 };

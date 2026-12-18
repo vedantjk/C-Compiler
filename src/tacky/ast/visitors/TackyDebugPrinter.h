@@ -99,6 +99,18 @@ class TackyDebugPrinter
         case BinaryOp::GreaterThanOrEqual:
             out << ">=";
             break;
+        case BinaryOp::DivDouble:
+            out << "/";
+            break;
+        case BinaryOp::And:
+            out << "&";
+            break;
+        case BinaryOp::Or:
+            out << "|";
+            break;
+        case BinaryOp::Xor:
+            out << "^";
+            break;
         }
     }
 

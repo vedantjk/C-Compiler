@@ -34,6 +34,6 @@ class TackyFunction : public TackyTopLevelNode
     TackyFunction(const int line_, const int column_, std::string name_, bool global_,
                   std::vector<std::unique_ptr<TackyInstruction>> instructions_,
                   std::vector<TackyParam> params_)
-        : TackyTopLevelNode(line_, column_), name(std::move(name_)), global(global_),
-          instructions(std::move(instructions_)), params(std::move(params_)) {};
+        : TackyTopLevelNode(line_, column_), name(std::move(name_)),
+          instructions(std::move(instructions_)), params(std::move(params_)), global(global_) {};
 };

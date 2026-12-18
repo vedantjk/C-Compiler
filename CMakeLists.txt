@@ -6,7 +6,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Compiler warnings
+option(CC_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 add_compile_options(-Wall -Wextra -Wpedantic)
+if(CC_WARNINGS_AS_ERRORS)
+    add_compile_options(-Werror)
+endif()
 
 # Optional sanitizers (CI runs a dedicated ASan+UBSan build). They need the
 # frame pointer for readable stack traces, so it is enabled alongside them.

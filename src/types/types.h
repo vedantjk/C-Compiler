@@ -53,30 +53,22 @@ struct StaticInit
     std::string strVal;
     bool strNull = false;
 
-    static StaticInit i8(long long v) { return {Kind::Char, v, 0.0, 0}; }
-    static StaticInit i32(long long v) { return {Kind::Int, v, 0.0, 0}; }
-    static StaticInit i64(long long v) { return {Kind::Long, v, 0.0, 0}; }
-    static StaticInit dbl(double d) { return {Kind::Double, 0, d, 0}; }
-    static StaticInit zero(long long n) { return {Kind::Zero, 0, 0.0, n}; }
+    static StaticInit i8(long long v) { return {Kind::Char, v, 0.0, 0, {}, false}; }
+    static StaticInit i32(long long v) { return {Kind::Int, v, 0.0, 0, {}, false}; }
+    static StaticInit i64(long long v) { return {Kind::Long, v, 0.0, 0, {}, false}; }
+    static StaticInit dbl(double d) { return {Kind::Double, 0, d, 0, {}, false}; }
+    static StaticInit zero(long long n) { return {Kind::Zero, 0, 0.0, n, {}, false}; }
     static StaticInit str(std::string bytes, bool nullTerminated)
     {
-        StaticInit s{Kind::String, 0, 0.0, 0};
-        s.strVal = std::move(bytes);
-        s.strNull = nullTerminated;
-        return s;
+        return {Kind::String, 0, 0.0, 0, std::move(bytes), nullTerminated};
     }
     static StaticInit ptrString(std::string bytes)
     {
-        StaticInit s{Kind::PointerString, 0, 0.0, 0};
-        s.strVal = std::move(bytes);
-        return s;
+        return {Kind::PointerString, 0, 0.0, 0, std::move(bytes), false};
     }
     static StaticInit ptrLabel(std::string label, long long offset = 0)
     {
-        StaticInit s{Kind::PointerLabel, 0, 0.0, 0};
-        s.strVal = std::move(label);
-        s.intVal = offset;
-        return s;
+        return {Kind::PointerLabel, offset, 0.0, 0, std::move(label), false};
     }
 };
 
@@ -428,10 +420,10 @@ class FunctionType : public Type
         std::string functionTypeString;
         functionTypeString += returnType->toString();
         functionTypeString += "(";
-        for (int i = 0; i < paramTypes.size(); i++)
+        for (size_t i = 0; i < paramTypes.size(); i++)
         {
             functionTypeString += paramTypes[i]->toString();
-            if (i != paramTypes.size() - 1)
+            if (i + 1 != paramTypes.size())
             {
                 functionTypeString += ", ";
             }

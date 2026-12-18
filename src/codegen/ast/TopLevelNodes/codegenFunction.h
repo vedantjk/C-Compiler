@@ -13,6 +13,6 @@ class codegenFunction : public codegenTopLevelNode
     bool global;
     codegenFunction(const int line_, const int column_, const std::string name_, bool global_,
                     std::vector<std::unique_ptr<Instruction>> instructions_)
-        : codegenTopLevelNode(line_, column_), name(std::move(name_)), global(global_),
-          instructions(std::move(instructions_)) {};
+        : codegenTopLevelNode(line_, column_), name(std::move(name_)),
+          instructions(std::move(instructions_)), global(global_) {};
 };
