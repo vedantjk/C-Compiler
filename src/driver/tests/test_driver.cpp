@@ -284,11 +284,19 @@ static void test_define_option()
         CHECK(r.options.defines[0].value.empty());
     }
     {
-        // Multiple defines keep their order.
-        const DriverParseResult r = parse({"-DA=1", "-DB", "x.c"});
-        CHECK(r.options.defines.size() == 2);
-        CHECK(r.options.defines[0].name == "A");
-        CHECK(r.options.defines[1].name == "B");
+        // Multiple defines keep their order, and interleaved -D/-U preserve order in macroActions.
+        const DriverParseResult r = parse({"-DA=1", "-UA", "-DA=2", "-DB", "x.c"});
+        CHECK(r.ok());
+        CHECK(r.options.defines.size() == 3);
+        CHECK(r.options.undefines.size() == 1);
+        CHECK(r.options.macroActions.size() == 4);
+        CHECK(r.options.macroActions[0].isDefine && r.options.macroActions[0].name == "A" &&
+              r.options.macroActions[0].value == "1");
+        CHECK(!r.options.macroActions[1].isDefine && r.options.macroActions[1].name == "A");
+        CHECK(r.options.macroActions[2].isDefine && r.options.macroActions[2].name == "A" &&
+              r.options.macroActions[2].value == "2");
+        CHECK(r.options.macroActions[3].isDefine && r.options.macroActions[3].name == "B" &&
+              r.options.macroActions[3].value == "1");
     }
 
     const DriverParseResult emptyName = parse({"-D=1", "x.c"});

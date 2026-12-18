@@ -11,6 +11,8 @@ namespace cc::pp
 namespace
 {
 
+constexpr int kMaxExprDepth = 200;
+
 struct PPVal
 {
     uint64_t bits = 0;
@@ -20,16 +22,35 @@ struct PPVal
     bool truthy() const { return bits != 0; }
 };
 
-bool parseCharLiteral(const std::string &lit, int64_t &out)
+bool parseCharLiteral(const std::string &lit, PPVal &out, bool plainCharUnsigned)
 {
-    if (lit.size() < 3 || lit.front() != '\'' || lit.back() != '\'')
+    // Strip optional character literal encoding prefix (L, u, U, u8).
+    size_t quotePos = 0;
+    bool isWideOrUtf = false;
+    bool isUnsignedCharLit = false;
+    if (lit.size() >= 2 && lit[0] == 'u' && lit[1] == '8')
+    {
+        quotePos = 2;
+        isWideOrUtf = true;
+        isUnsignedCharLit = true;
+    }
+    else if (!lit.empty() && (lit[0] == 'L' || lit[0] == 'u' || lit[0] == 'U'))
+    {
+        quotePos = 1;
+        isWideOrUtf = true;
+        isUnsignedCharLit = (lit[0] == 'u' || lit[0] == 'U');
+    }
+
+    if (lit.size() < quotePos + 3 || lit[quotePos] != '\'' || lit.back() != '\'')
         return false;
-    size_t i = 1;
+
+    size_t i = quotePos + 1;
     const size_t end = lit.size() - 1;
     uint64_t val = 0;
+    int charCount = 0;
     while (i < end)
     {
-        unsigned char ch = 0;
+        uint64_t ch = 0;
         if (lit[i] == '\\' && i + 1 < end)
         {
             ++i;
@@ -82,26 +103,26 @@ bool parseCharLiteral(const std::string &lit, int64_t &out)
             case 'x':
             {
                 ++i;
-                unsigned int v = 0;
+                uint64_t v = 0;
                 while (i < end && std::isxdigit(static_cast<unsigned char>(lit[i])))
                 {
                     char d = lit[i++];
                     v = v * 16 +
-                        static_cast<unsigned int>(
+                        static_cast<uint64_t>(
                             std::isdigit(static_cast<unsigned char>(d))
                                 ? (d - '0')
                                 : (std::tolower(static_cast<unsigned char>(d)) - 'a' + 10));
                 }
-                ch = static_cast<unsigned char>(v & 0xFFu);
+                ch = isWideOrUtf ? (v & 0xFFFFFFFFULL) : (v & 0xFFULL);
                 break;
             }
             default:
                 if (lit[i] >= '0' && lit[i] <= '7')
                 {
-                    unsigned int v = 0;
+                    uint64_t v = 0;
                     for (int k = 0; k < 3 && i < end && lit[i] >= '0' && lit[i] <= '7'; ++k)
-                        v = v * 8 + static_cast<unsigned int>(lit[i++] - '0');
-                    ch = static_cast<unsigned char>(v & 0xFFu);
+                        v = v * 8 + static_cast<uint64_t>(lit[i++] - '0');
+                    ch = isWideOrUtf ? (v & 0xFFFFFFFFULL) : (v & 0xFFULL);
                 }
                 else
                 {
@@ -114,13 +135,26 @@ bool parseCharLiteral(const std::string &lit, int64_t &out)
         {
             ch = static_cast<unsigned char>(lit[i++]);
         }
-        val = (val << 8) | ch;
+        if (isWideOrUtf)
+            val = ch;
+        else
+            val = (val << 8) | (ch & 0xFFULL);
+        ++charCount;
     }
-    // Single-char literal sign-extends like signed char (matching x86-64 C char).
-    if (val <= 0xFFu)
-        out = static_cast<int64_t>(static_cast<signed char>(val));
+
+    if (!isWideOrUtf && charCount == 1)
+    {
+        if (plainCharUnsigned)
+            out = PPVal{val & 0xFFULL, false};
+        else
+            out = PPVal{static_cast<uint64_t>(
+                            static_cast<int64_t>(static_cast<signed char>(val & 0xFFULL))),
+                        false};
+    }
     else
-        out = static_cast<int64_t>(val);
+    {
+        out = PPVal{val, isUnsignedCharLit};
+    }
     return true;
 }
 
@@ -172,16 +206,40 @@ bool parseIntLiteral(const std::string &text, PPVal &out)
     if (!anyDigit)
         return false;
 
+    // Validate standard C integer suffixes: optional u/U and optional l/L/ll/LL
+    // in either order, rejecting duplicates like `1uu`, `1lul`, `1lll`, `1lL`.
+    const std::string suffix = text.substr(i);
     bool isUnsigned = false;
-    while (i < text.size())
+    if (!suffix.empty())
     {
-        const char c = text[i++];
-        if (c == 'u' || c == 'U')
-            isUnsigned = true;
-        else if (c == 'l' || c == 'L')
-            continue;
-        else
-            return false;
+        size_t s = 0;
+        bool seenU = false;
+        bool seenL = false;
+        while (s < suffix.size())
+        {
+            const char c = suffix[s];
+            if (c == 'u' || c == 'U')
+            {
+                if (seenU)
+                    return false;
+                seenU = true;
+                isUnsigned = true;
+                ++s;
+            }
+            else if (c == 'l' || c == 'L')
+            {
+                if (seenL)
+                    return false;
+                seenL = true;
+                ++s;
+                if (s < suffix.size() && suffix[s] == c)
+                    ++s; // ll or LL
+            }
+            else
+            {
+                return false;
+            }
+        }
     }
 
     // Values >= 2^63 don't fit in int64_t, so promote to unsigned.
@@ -196,19 +254,41 @@ class IfExprParser
     const std::vector<PPToken> &tokens_;
     size_t pos_ = 0;
     diag::DiagnosticEngine &diag_;
-    int line_;
+    int64_t line_;
     int col_;
+    bool plainCharUnsigned_;
+    int depth_ = 0;
     bool hadError_ = false;
+
+    struct DepthGuard
+    {
+        int &d;
+        explicit DepthGuard(int &depth) : d(depth) { ++d; }
+        ~DepthGuard() { --d; }
+    };
 
     void err(const std::string &msg)
     {
         if (!hadError_)
         {
             hadError_ = true;
-            const int l = pos_ < tokens_.size() ? tokens_[pos_].line : line_;
+            const int64_t rawLine = pos_ < tokens_.size() ? tokens_[pos_].line : line_;
+            const int l = rawLine > std::numeric_limits<int>::max()
+                              ? std::numeric_limits<int>::max()
+                              : (rawLine < 1 ? 1 : static_cast<int>(rawLine));
             const int c = pos_ < tokens_.size() ? tokens_[pos_].col : col_;
             diag_.report(diag::DiagLevel::PREPROCESSOR, {l, c}, msg);
         }
+    }
+
+    bool checkDepth()
+    {
+        if (depth_ > kMaxExprDepth)
+        {
+            err("#if expression nesting too deep");
+            return false;
+        }
+        return !hadError_;
     }
 
     bool atEnd() const { return pos_ >= tokens_.size(); }
@@ -227,7 +307,7 @@ class IfExprParser
     PPVal parseComma(bool eval)
     {
         PPVal v = parseTernary(eval);
-        while (matchPunct(","))
+        while (!hadError_ && matchPunct(","))
             v = parseTernary(eval);
         return v;
     }
@@ -235,11 +315,16 @@ class IfExprParser
     PPVal parseTernary(bool eval)
     {
         PPVal cond = parseLogOr(eval);
-        if (matchPunct("?"))
+        if (!hadError_ && matchPunct("?"))
         {
+            DepthGuard guard(depth_);
+            if (!checkDepth())
+                return {};
             PPVal t = parseComma(eval && cond.truthy());
-            if (!matchPunct(":"))
+            if (!hadError_ && !matchPunct(":"))
                 err("expected ':' in #if ternary expression");
+            if (hadError_)
+                return {};
             PPVal f = parseTernary(eval && !cond.truthy());
             const bool uns = t.isUnsigned || f.isUnsigned;
             return cond.truthy() ? PPVal{t.bits, uns} : PPVal{f.bits, uns};
@@ -250,7 +335,7 @@ class IfExprParser
     PPVal parseLogOr(bool eval)
     {
         PPVal v = parseLogAnd(eval);
-        while (matchPunct("||"))
+        while (!hadError_ && matchPunct("||"))
         {
             const bool lhsTrue = eval && v.truthy();
             PPVal rhs = parseLogAnd(eval && !lhsTrue);
@@ -262,7 +347,7 @@ class IfExprParser
     PPVal parseLogAnd(bool eval)
     {
         PPVal v = parseBitOr(eval);
-        while (matchPunct("&&"))
+        while (!hadError_ && matchPunct("&&"))
         {
             const bool lhsTrue = eval && v.truthy();
             PPVal rhs = parseBitOr(eval && lhsTrue);
@@ -274,7 +359,7 @@ class IfExprParser
     PPVal parseBitOr(bool eval)
     {
         PPVal v = parseBitXor(eval);
-        while (matchPunct("|"))
+        while (!hadError_ && matchPunct("|"))
         {
             PPVal r = parseBitXor(eval);
             v = PPVal{v.bits | r.bits, v.isUnsigned || r.isUnsigned};
@@ -285,7 +370,7 @@ class IfExprParser
     PPVal parseBitXor(bool eval)
     {
         PPVal v = parseBitAnd(eval);
-        while (matchPunct("^"))
+        while (!hadError_ && matchPunct("^"))
         {
             PPVal r = parseBitAnd(eval);
             v = PPVal{v.bits ^ r.bits, v.isUnsigned || r.isUnsigned};
@@ -296,7 +381,7 @@ class IfExprParser
     PPVal parseBitAnd(bool eval)
     {
         PPVal v = parseEquality(eval);
-        while (matchPunct("&"))
+        while (!hadError_ && matchPunct("&"))
         {
             PPVal r = parseEquality(eval);
             v = PPVal{v.bits & r.bits, v.isUnsigned || r.isUnsigned};
@@ -307,7 +392,7 @@ class IfExprParser
     PPVal parseEquality(bool eval)
     {
         PPVal v = parseRelational(eval);
-        while (!atEnd())
+        while (!hadError_ && !atEnd())
         {
             if (matchPunct("=="))
             {
@@ -330,7 +415,7 @@ class IfExprParser
     PPVal parseRelational(bool eval)
     {
         PPVal v = parseShift(eval);
-        while (!atEnd())
+        while (!hadError_ && !atEnd())
         {
             const bool isLt = matchPunct("<");
             const bool isLe = !isLt && matchPunct("<=");
@@ -357,7 +442,7 @@ class IfExprParser
     PPVal parseShift(bool eval)
     {
         PPVal v = parseAdditive(eval);
-        while (!atEnd())
+        while (!hadError_ && !atEnd())
         {
             if (matchPunct("<<"))
             {
@@ -393,7 +478,7 @@ class IfExprParser
     PPVal parseAdditive(bool eval)
     {
         PPVal v = parseMultiplicative(eval);
-        while (!atEnd())
+        while (!hadError_ && !atEnd())
         {
             if (matchPunct("+"))
             {
@@ -416,7 +501,7 @@ class IfExprParser
     PPVal parseMultiplicative(bool eval)
     {
         PPVal v = parseUnary(eval);
-        while (!atEnd())
+        while (!hadError_ && !atEnd())
         {
             if (matchPunct("*"))
             {
@@ -485,20 +570,36 @@ class IfExprParser
 
     PPVal parseUnary(bool eval)
     {
+        if (hadError_)
+            return {};
         if (matchPunct("+"))
+        {
+            DepthGuard guard(depth_);
+            if (!checkDepth())
+                return {};
             return parseUnary(eval);
+        }
         if (matchPunct("-"))
         {
+            DepthGuard guard(depth_);
+            if (!checkDepth())
+                return {};
             PPVal v = parseUnary(eval);
             return PPVal{0ULL - v.bits, v.isUnsigned};
         }
         if (matchPunct("~"))
         {
+            DepthGuard guard(depth_);
+            if (!checkDepth())
+                return {};
             PPVal v = parseUnary(eval);
             return PPVal{~v.bits, v.isUnsigned};
         }
         if (matchPunct("!"))
         {
+            DepthGuard guard(depth_);
+            if (!checkDepth())
+                return {};
             PPVal v = parseUnary(eval);
             return PPVal{v.truthy() ? 0ULL : 1ULL, false};
         }
@@ -507,6 +608,8 @@ class IfExprParser
 
     PPVal parsePrimary(bool eval)
     {
+        if (hadError_)
+            return {};
         if (atEnd())
         {
             err("unexpected end of #if expression");
@@ -514,8 +617,11 @@ class IfExprParser
         }
         if (matchPunct("("))
         {
+            DepthGuard guard(depth_);
+            if (!checkDepth())
+                return {};
             PPVal v = parseComma(eval);
-            if (!matchPunct(")"))
+            if (!hadError_ && !matchPunct(")"))
                 err("expected ')' in #if expression");
             return v;
         }
@@ -534,13 +640,13 @@ class IfExprParser
         if (t.kind == PPTokenKind::CharLit)
         {
             ++pos_;
-            int64_t cv = 0;
-            if (!parseCharLiteral(t.text, cv))
+            PPVal cv;
+            if (!parseCharLiteral(t.text, cv, plainCharUnsigned_))
             {
                 err("invalid character constant '" + t.text + "' in #if expression");
                 return {};
             }
-            return PPVal{static_cast<uint64_t>(cv), false};
+            return cv;
         }
         if (t.kind == PPTokenKind::Ident)
         {
@@ -554,9 +660,10 @@ class IfExprParser
     }
 
   public:
-    IfExprParser(const std::vector<PPToken> &tokens, diag::DiagnosticEngine &diag, int line,
-                 int col)
-        : tokens_(tokens), diag_(diag), line_(line), col_(col)
+    IfExprParser(const std::vector<PPToken> &tokens, diag::DiagnosticEngine &diag, int64_t line,
+                 int col, bool plainCharUnsigned)
+        : tokens_(tokens), diag_(diag), line_(line), col_(col),
+          plainCharUnsigned_(plainCharUnsigned)
     {
     }
 
@@ -578,99 +685,23 @@ class IfExprParser
 
 std::vector<PPToken> Preprocessor::prepareIfExprTokens(const std::vector<PPToken> &exprTokens)
 {
-    // Pass 1: resolve `defined X` and `defined(X)` BEFORE macro expansion so the
-    // queried macro name is never expanded.
-    std::vector<PPToken> pre;
-    pre.reserve(exprTokens.size());
-    for (size_t i = 0; i < exprTokens.size(); ++i)
+    auto expanded = expandTokens(exprTokens, /*allowMultilineArgs=*/false, /*inIfExpr=*/true);
+    std::vector<PPToken> out;
+    out.reserve(expanded.size());
+    for (auto &t : expanded)
     {
-        if (exprTokens[i].isIdent("defined"))
-        {
-            const PPToken &loc = exprTokens[i];
-            bool hasParen = false;
-            size_t j = i + 1;
-            if (j < exprTokens.size() && exprTokens[j].isPunct("("))
-            {
-                hasParen = true;
-                ++j;
-            }
-            if (j >= exprTokens.size() || exprTokens[j].kind != PPTokenKind::Ident)
-            {
-                error(loc.line, loc.col, "expected macro name after 'defined'");
-                return {};
-            }
-            const bool isDef = macros_.find(exprTokens[j].text) != macros_.end();
-            ++j;
-            if (hasParen)
-            {
-                if (j >= exprTokens.size() || !exprTokens[j].isPunct(")"))
-                {
-                    error(loc.line, loc.col, "expected ')' after 'defined(...'");
-                    return {};
-                }
-                ++j;
-            }
-            PPToken num;
-            num.kind = PPTokenKind::Number;
-            num.text = isDef ? "1" : "0";
-            num.file = loc.file;
-            num.line = loc.line;
-            num.col = loc.col;
-            pre.push_back(std::move(num));
-            i = j - 1;
-            continue;
-        }
-        pre.push_back(exprTokens[i]);
+        if (t.kind != PPTokenKind::Newline && t.kind != PPTokenKind::Eof)
+            out.push_back(std::move(t));
     }
-
-    // Pass 2: macro-expand the expression tokens.
-    auto expanded = expandTokens(pre, /*allowMultilineArgs=*/false);
-
-    // Pass 3: also support `defined` generated via macro expansion (common C idiom
-    // accepted by GCC/Clang, e.g. `#define IS_DEF(x) defined(x)`).
-    std::vector<PPToken> post;
-    post.reserve(expanded.size());
-    for (size_t i = 0; i < expanded.size(); ++i)
-    {
-        if (expanded[i].isIdent("defined"))
-        {
-            const PPToken &loc = expanded[i];
-            bool hasParen = false;
-            size_t j = i + 1;
-            if (j < expanded.size() && expanded[j].isPunct("("))
-            {
-                hasParen = true;
-                ++j;
-            }
-            if (j < expanded.size() && expanded[j].kind == PPTokenKind::Ident)
-            {
-                const bool isDef = macros_.find(expanded[j].text) != macros_.end();
-                ++j;
-                if (hasParen && j < expanded.size() && expanded[j].isPunct(")"))
-                    ++j;
-                PPToken num;
-                num.kind = PPTokenKind::Number;
-                num.text = isDef ? "1" : "0";
-                num.file = loc.file;
-                num.line = loc.line;
-                num.col = loc.col;
-                post.push_back(std::move(num));
-                i = j - 1;
-                continue;
-            }
-        }
-        if (expanded[i].kind != PPTokenKind::Newline && expanded[i].kind != PPTokenKind::Eof)
-            post.push_back(std::move(expanded[i]));
-    }
-    return post;
+    return out;
 }
 
-bool Preprocessor::evalIfCondition(const std::vector<PPToken> &exprTokens, int line, int col)
+bool Preprocessor::evalIfCondition(const std::vector<PPToken> &exprTokens, int64_t line, int col)
 {
     auto ready = prepareIfExprTokens(exprTokens);
-    if (diag_.hasErrors() && ready.empty())
+    if (fatalAborted_ || (diag_.hasErrors() && ready.empty()))
         return false;
-    IfExprParser parser(ready, diag_, line, col);
+    IfExprParser parser(ready, diag_, line, col, isPlainCharUnsigned());
     return parser.evaluate();
 }
 

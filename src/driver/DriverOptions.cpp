@@ -283,7 +283,8 @@ DriverParseResult parseDriverArgs(const std::vector<std::string> &args)
                 return result;
             }
             def.value = eq == std::string::npos ? "1" : body.substr(eq + 1);
-            opts.defines.push_back(def);
+            opts.macroActions.push_back(MacroAction{true, def.name, def.value});
+            opts.defines.push_back(std::move(def));
             continue;
         }
 
@@ -309,6 +310,7 @@ DriverParseResult parseDriverArgs(const std::vector<std::string> &args)
                 result.error = "empty macro name in -U option";
                 return result;
             }
+            opts.macroActions.push_back(MacroAction{false, name, ""});
             opts.undefines.push_back(std::move(name));
             continue;
         }

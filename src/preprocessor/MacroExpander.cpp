@@ -1,20 +1,65 @@
 #include "preprocessor/Preprocessor.h"
 
 #include <algorithm>
-#include <unordered_set>
+#include <cstdio>
+#include <iterator>
+#include <optional>
+#include <vector>
 
 namespace cc::pp
 {
 namespace
 {
 
-std::unordered_set<std::string> intersectHideSets(const std::unordered_set<std::string> &a,
-                                                  const std::unordered_set<std::string> &b)
+constexpr int kMaxExpandDepth = 256;
+constexpr size_t kMaxExpansionSteps = 200000;
+constexpr size_t kMaxExpansionTokens = 1000000;
+
+bool hideSetContains(const HideSet &hs, const std::string &name)
 {
-    std::unordered_set<std::string> out;
-    for (const auto &s : a)
-        if (b.find(s) != b.end())
-            out.insert(s);
+    return hs && std::binary_search(hs->begin(), hs->end(), name);
+}
+
+HideSet hideSetIntersect(const HideSet &a, const HideSet &b)
+{
+    if (!a || !b || a->empty() || b->empty())
+        return nullptr;
+    if (a == b)
+        return a;
+    auto out = std::make_shared<std::vector<std::string>>();
+    std::set_intersection(a->begin(), a->end(), b->begin(), b->end(), std::back_inserter(*out));
+    return out->empty() ? nullptr : out;
+}
+
+HideSet hideSetUnion(const HideSet &a, const HideSet &b)
+{
+    if (!a || a->empty())
+        return b;
+    if (!b || b->empty())
+        return a;
+    if (a == b)
+        return a;
+    auto out = std::make_shared<std::vector<std::string>>();
+    out->reserve(a->size() + b->size());
+    std::set_union(a->begin(), a->end(), b->begin(), b->end(), std::back_inserter(*out));
+    return out;
+}
+
+HideSet hideSetAdd(const HideSet &a, const std::string &name)
+{
+    if (hideSetContains(a, name))
+        return a;
+    auto out = std::make_shared<std::vector<std::string>>();
+    if (!a)
+    {
+        out->push_back(name);
+        return out;
+    }
+    out->reserve(a->size() + 1);
+    auto it = std::lower_bound(a->begin(), a->end(), name);
+    out->insert(out->end(), a->begin(), it);
+    out->push_back(name);
+    out->insert(out->end(), it, a->end());
     return out;
 }
 
@@ -22,18 +67,45 @@ std::string escapeForStringLiteral(const std::string &raw)
 {
     std::string out;
     out.reserve(raw.size() + 4);
-    for (char c : raw)
+    for (unsigned char uc : raw)
     {
-        if (c == '\\' || c == '"')
-            out.push_back('\\');
-        out.push_back(c);
+        switch (uc)
+        {
+        case '\\':
+            out += "\\\\";
+            break;
+        case '"':
+            out += "\\\"";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (uc < 0x20 || uc == 0x7F)
+            {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\%03o", static_cast<unsigned int>(uc));
+                out += buf;
+            }
+            else
+            {
+                out.push_back(static_cast<char>(uc));
+            }
+            break;
+        }
     }
     return out;
 }
 
 int findParamIndex(const MacroDef &macro, const std::string &name)
 {
-    if (macro.isVariadic && name == "__VA_ARGS__")
+    if (macro.isVariadic && macro.variadicParam && name == *macro.variadicParam)
         return static_cast<int>(macro.params.size());
     for (size_t i = 0; i < macro.params.size(); ++i)
         if (macro.params[i] == name)
@@ -57,6 +129,7 @@ std::vector<PPToken> cleanArgTokens(const std::vector<PPToken> &raw)
         }
         PPToken copy = t;
         copy.atBOL = false;
+        copy.isPasteOp = false;
         if (out.empty())
             copy.leadingSpace = false;
         else if (pendingSpace)
@@ -66,6 +139,13 @@ std::vector<PPToken> cleanArgTokens(const std::vector<PPToken> &raw)
     }
     return out;
 }
+
+struct DepthGuard
+{
+    int &depth;
+    explicit DepthGuard(int &d) : depth(d) { ++depth; }
+    ~DepthGuard() { --depth; }
+};
 
 } // namespace
 
@@ -97,13 +177,20 @@ PPToken Preprocessor::stringify(const std::vector<PPToken> &argTokens, const PPT
 PPToken Preprocessor::pastePair(const PPToken &lhs, const PPToken &rhs, const PPToken &loc)
 {
     if (lhs.kind == PPTokenKind::Placemarker)
-        return rhs;
+    {
+        PPToken res = rhs;
+        res.isPasteOp = false;
+        return res;
+    }
     if (rhs.kind == PPTokenKind::Placemarker)
-        return lhs;
+    {
+        PPToken res = lhs;
+        res.isPasteOp = false;
+        return res;
+    }
 
     const std::string combined = lhs.text + rhs.text;
-    auto lexed = tokenize(combined, loc.file, loc.line);
-    // Filter out any trailing newline/eof (none expected from a single paste).
+    auto lexed = tokenize(combined, loc.fileName(), loc.line, /*suppressErrors=*/true);
     std::vector<PPToken> real;
     for (auto &t : lexed)
         if (t.kind != PPTokenKind::Newline && t.kind != PPTokenKind::Eof)
@@ -116,6 +203,7 @@ PPToken Preprocessor::pastePair(const PPToken &lhs, const PPToken &rhs, const PP
                   "' does not give a valid preprocessing token");
         PPToken fallback = lhs;
         fallback.text = combined;
+        fallback.isPasteOp = false;
         return fallback;
     }
 
@@ -125,7 +213,8 @@ PPToken Preprocessor::pastePair(const PPToken &lhs, const PPToken &rhs, const PP
     result.col = loc.col;
     result.leadingSpace = lhs.leadingSpace;
     result.atBOL = lhs.atBOL;
-    result.hideSet = intersectHideSets(lhs.hideSet, rhs.hideSet);
+    result.isPasteOp = false;
+    result.hideSet = hideSetIntersect(lhs.hideSet, rhs.hideSet);
     return result;
 }
 
@@ -138,7 +227,10 @@ std::vector<PPToken> Preprocessor::applyTokenPasting(const std::vector<PPToken> 
     size_t i = 0;
     while (i < tokens.size())
     {
-        if (tokens[i].isPunct("##"))
+        // Only paste tokens explicitly marked as '##' operators in the macro
+        // definition; '##' tokens arriving from arguments or prior pastes must
+        // remain ordinary punctuators (C99 §6.10.3.3).
+        if (tokens[i].isPasteOp)
         {
             if (out.empty() || i + 1 >= tokens.size())
             {
@@ -170,11 +262,21 @@ std::vector<PPToken> Preprocessor::applyTokenPasting(const std::vector<PPToken> 
 
 std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
                                                   const std::vector<std::vector<PPToken>> &args,
-                                                  const PPToken &callSite)
+                                                  const PPToken &callSite, bool inIfExpr)
 {
     const auto &body = macro.body;
     std::vector<PPToken> out;
     out.reserve(body.size());
+
+    // Cache pre-expanded arguments lazily so each argument is expanded at most
+    // once per macro invocation (e.g. TWICE(__COUNTER__) -> 0 0).
+    std::vector<std::optional<std::vector<PPToken>>> expandedCache(args.size());
+    auto getExpandedArg = [&](size_t idx) -> const std::vector<PPToken> &
+    {
+        if (!expandedCache[idx].has_value())
+            expandedCache[idx] = expandTokens(args[idx], /*allowMultilineArgs=*/true, inIfExpr);
+        return *expandedCache[idx];
+    };
 
     auto makePlacemarker = [&](bool leadingSpace)
     {
@@ -187,8 +289,24 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
         return pm;
     };
 
+    auto checkTokenBudget = [&](size_t addCount) -> bool
+    {
+        if (addCount > kMaxExpansionTokens ||
+            expansionTokensProduced_ > kMaxExpansionTokens - addCount)
+        {
+            error(callSite.line, callSite.col, "macro expansion token limit exceeded");
+            fatalAborted_ = true;
+            return false;
+        }
+        expansionTokensProduced_ += addCount;
+        return true;
+    };
+
     for (size_t i = 0; i < body.size(); ++i)
     {
+        if (fatalAborted_)
+            return {};
+
         const PPToken &t = body[i];
 
         // Stringification: `# param` inside a function-like macro.
@@ -198,6 +316,8 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
             const int pidx = findParamIndex(macro, body[i + 1].text);
             if (pidx >= 0)
             {
+                if (!checkTokenBudget(1))
+                    return {};
                 PPToken strTok = stringify(args[static_cast<size_t>(pidx)], callSite);
                 strTok.leadingSpace = t.leadingSpace;
                 out.push_back(std::move(strTok));
@@ -208,24 +328,30 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
             continue;
         }
 
-        // GNU extension: `, ## __VA_ARGS__` elides the comma when __VA_ARGS__ is empty.
-        if (macro.isVariadic && t.isPunct(",") && i + 2 < body.size() &&
-            body[i + 1].isPunct("##") && body[i + 2].isIdent("__VA_ARGS__"))
+        // GNU extension: `, ## __VA_ARGS__` (and `, ## args` for named variadics)
+        // elides the comma when the variadic argument is empty.
+        if (macro.isVariadic && macro.variadicParam && t.isPunct(",") && i + 2 < body.size() &&
+            body[i + 1].isPasteOp && body[i + 2].kind == PPTokenKind::Ident &&
+            body[i + 2].text == *macro.variadicParam)
         {
-            const auto &vaArg = args[macro.params.size()];
+            const size_t vaIdx = macro.params.size();
+            const auto &vaArg = args[vaIdx];
             if (vaArg.empty())
             {
-                i += 2; // drop ',', '##', and empty __VA_ARGS__
+                i += 2; // drop ',', '##', and empty variadic arg
                 continue;
             }
-            // Non-empty __VA_ARGS__: keep the comma, drop '##', and let normal
-            // expansion of __VA_ARGS__ happen next.
+            const auto &expandedVa = getExpandedArg(vaIdx);
+            if (fatalAborted_ || !checkTokenBudget(1 + expandedVa.size()))
+                return {};
             out.push_back(t);
-            auto expandedVa = expandTokens(vaArg, /*allowMultilineArgs=*/true);
             if (!expandedVa.empty())
-                expandedVa.front().leadingSpace = body[i + 2].leadingSpace;
-            for (auto &et : expandedVa)
-                out.push_back(std::move(et));
+            {
+                const size_t startIdx = out.size();
+                for (const auto &et : expandedVa)
+                    out.push_back(et);
+                out[startIdx].leadingSpace = body[i + 2].leadingSpace;
+            }
             i += 2;
             continue;
         }
@@ -236,9 +362,10 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
             const int pidx = findParamIndex(macro, t.text);
             if (pidx >= 0)
             {
-                const auto &rawArg = args[static_cast<size_t>(pidx)];
-                const bool prevPaste = !out.empty() && out.back().isPunct("##");
-                const bool nextPaste = (i + 1 < body.size()) && body[i + 1].isPunct("##");
+                const size_t uidx = static_cast<size_t>(pidx);
+                const auto &rawArg = args[uidx];
+                const bool prevPaste = !out.empty() && out.back().isPasteOp;
+                const bool nextPaste = (i + 1 < body.size()) && body[i + 1].isPasteOp;
 
                 if (prevPaste || nextPaste)
                 {
@@ -246,10 +373,14 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
                     // empty arguments become a Placemarker token.
                     if (rawArg.empty())
                     {
+                        if (!checkTokenBudget(1))
+                            return {};
                         out.push_back(makePlacemarker(t.leadingSpace));
                     }
                     else
                     {
+                        if (!checkTokenBudget(rawArg.size()))
+                            return {};
                         const size_t startIdx = out.size();
                         for (const auto &at : rawArg)
                             out.push_back(at);
@@ -258,19 +389,26 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
                 }
                 else
                 {
-                    // Normal parameter: fully expand the argument before substituting.
-                    auto expanded = expandTokens(rawArg, /*allowMultilineArgs=*/true);
+                    // Normal parameter: use lazily pre-expanded argument.
+                    const auto &expanded = getExpandedArg(uidx);
+                    if (fatalAborted_)
+                        return {};
                     if (!expanded.empty())
                     {
-                        expanded.front().leadingSpace = t.leadingSpace;
-                        for (auto &et : expanded)
-                            out.push_back(std::move(et));
+                        if (!checkTokenBudget(expanded.size()))
+                            return {};
+                        const size_t startIdx = out.size();
+                        for (const auto &et : expanded)
+                            out.push_back(et);
+                        out[startIdx].leadingSpace = t.leadingSpace;
                     }
                 }
                 continue;
             }
         }
 
+        if (!checkTokenBudget(1))
+            return {};
         out.push_back(t);
     }
 
@@ -278,12 +416,88 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
 }
 
 void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &out,
-                              bool allowMultilineArgs)
+                              bool allowMultilineArgs, bool inIfExpr)
 {
+    // At top-level (expandDepth_ == 0), track the frontier of unexpanded source
+    // tokens at the back of `queue` so expansion step and token budgets apply
+    // per top-level macro invocation rather than capping total file size.
+    const bool isTopLevel = (expandDepth_ == 0);
+    size_t frontierSize = queue.size();
+
+    auto applyHideSet =
+        [](std::vector<PPToken> &replaced, const HideSet &newHS, const PPToken &callSite)
+    {
+        HideSet lastIn = nullptr;
+        HideSet lastOut = newHS;
+        for (auto &rt : replaced)
+        {
+            if (rt.hideSet != lastIn)
+            {
+                lastIn = rt.hideSet;
+                lastOut = hideSetUnion(lastIn, newHS);
+            }
+            rt.hideSet = lastOut;
+            rt.file = callSite.file;
+            rt.line = callSite.line;
+            rt.col = callSite.col;
+            rt.isPasteOp = false;
+        }
+    };
+
     while (!queue.empty())
     {
+        if (fatalAborted_)
+            return;
+
+        if (isTopLevel && queue.size() <= frontierSize)
+        {
+            expansionSteps_ = 0;
+            expansionTokensProduced_ = 0;
+            frontierSize = queue.size() - 1;
+        }
+
         PPToken tok = std::move(queue.front());
         queue.pop_front();
+
+        // Inside #if/#elif expressions, resolve `defined X` and `defined(X)`
+        // directly (whether written literally or produced by a macro) without
+        // expanding the queried identifier.
+        if (inIfExpr && tok.isIdent("defined"))
+        {
+            bool hasParen = false;
+            if (!queue.empty() && queue.front().isPunct("("))
+            {
+                hasParen = true;
+                queue.pop_front();
+            }
+            if (queue.empty() || queue.front().kind != PPTokenKind::Ident)
+            {
+                error(tok.line, tok.col, "expected macro name after 'defined'");
+                return;
+            }
+            const std::string targetName = queue.front().text;
+            queue.pop_front();
+            if (hasParen)
+            {
+                if (queue.empty() || !queue.front().isPunct(")"))
+                {
+                    error(tok.line, tok.col, "expected ')' after 'defined(...'");
+                    return;
+                }
+                queue.pop_front();
+            }
+            const bool isDef = macros_.find(targetName) != macros_.end();
+            PPToken num;
+            num.kind = PPTokenKind::Number;
+            num.text = isDef ? "1" : "0";
+            num.file = tok.file;
+            num.line = tok.line;
+            num.col = tok.col;
+            num.leadingSpace = tok.leadingSpace;
+            num.atBOL = tok.atBOL;
+            out.push_back(std::move(num));
+            continue;
+        }
 
         if (tok.kind != PPTokenKind::Ident)
         {
@@ -292,13 +506,21 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
         }
 
         auto it = macros_.find(tok.text);
-        if (it == macros_.end() || tok.hideSet.find(tok.text) != tok.hideSet.end())
+        if (it == macros_.end() || hideSetContains(tok.hideSet, tok.text))
         {
             out.push_back(std::move(tok));
             continue;
         }
 
-        const MacroDef macro = it->second; // copy in case expansion inspects macros_
+        // macros_ is never mutated during macro expansion, so a const& is safe.
+        const MacroDef &macro = it->second;
+
+        if (++expansionSteps_ > kMaxExpansionSteps)
+        {
+            error(tok.line, tok.col, "macro expansion limit exceeded");
+            fatalAborted_ = true;
+            return;
+        }
 
         // Dynamic builtin macros (__LINE__, __FILE__, __COUNTER__).
         if (macro.isBuiltin)
@@ -317,7 +539,7 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
             else if (macro.name == "__FILE__")
             {
                 rep.kind = PPTokenKind::StringLit;
-                rep.text = "\"" + escapeForStringLiteral(tok.file) + "\"";
+                rep.text = "\"" + escapeForStringLiteral(tok.fileName()) + "\"";
             }
             else if (macro.name == "__COUNTER__")
             {
@@ -332,15 +554,16 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
         if (!macro.isFunctionLike)
         {
             auto replaced = applyTokenPasting(macro.body, tok);
-            auto newHS = tok.hideSet;
-            newHS.insert(macro.name);
-            for (auto &rt : replaced)
+            if (replaced.size() > kMaxExpansionTokens ||
+                expansionTokensProduced_ > kMaxExpansionTokens - replaced.size())
             {
-                rt.hideSet.insert(newHS.begin(), newHS.end());
-                rt.file = tok.file;
-                rt.line = tok.line;
-                rt.col = tok.col;
+                error(tok.line, tok.col, "macro expansion token limit exceeded");
+                fatalAborted_ = true;
+                return;
             }
+            expansionTokensProduced_ += replaced.size();
+            const HideSet newHS = hideSetAdd(tok.hideSet, macro.name);
+            applyHideSet(replaced, newHS, tok);
             if (!replaced.empty())
             {
                 replaced.front().leadingSpace = tok.leadingSpace;
@@ -403,7 +626,7 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
             else if (t.isPunct(",") && parenDepth == 0)
             {
                 // For variadic macros, once we have collected all fixed params,
-                // keep commas inside __VA_ARGS__.
+                // keep commas inside the variadic argument.
                 if (macro.isVariadic && rawArgs.size() == macro.params.size())
                 {
                     curArg.push_back(std::move(t));
@@ -426,6 +649,11 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
             return;
         }
 
+        // Advance top-level frontier past original source tokens consumed as
+        // arguments of this invocation.
+        if (isTopLevel && queue.size() < frontierSize)
+            frontierSize = queue.size();
+
         // Distinguish `F()` (0 args for 0-param macro) vs `G()` (1 empty arg).
         auto cleanedLast = cleanArgTokens(curArg);
         if (rawArgs.empty() && cleanedLast.empty() && macro.params.empty() && !macro.isVariadic)
@@ -447,7 +675,7 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
                 continue;
             }
             if (rawArgs.size() == macro.params.size())
-                rawArgs.emplace_back(); // empty __VA_ARGS__
+                rawArgs.emplace_back(); // empty variadic argument
         }
         else if (rawArgs.size() != macro.params.size())
         {
@@ -458,16 +686,12 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
         }
 
         // Substitute parameters, handle # and ##, apply Prosser hide-set intersection.
-        auto replaced = substituteArgs(macro, rawArgs, tok);
-        auto newHS = intersectHideSets(tok.hideSet, closeParen.hideSet);
-        newHS.insert(macro.name);
-        for (auto &rt : replaced)
-        {
-            rt.hideSet.insert(newHS.begin(), newHS.end());
-            rt.file = tok.file;
-            rt.line = tok.line;
-            rt.col = tok.col;
-        }
+        auto replaced = substituteArgs(macro, rawArgs, tok, inIfExpr);
+        if (fatalAborted_)
+            return;
+        const HideSet newHS =
+            hideSetAdd(hideSetIntersect(tok.hideSet, closeParen.hideSet), macro.name);
+        applyHideSet(replaced, newHS, tok);
         if (!replaced.empty())
         {
             replaced.front().leadingSpace = tok.leadingSpace;
@@ -478,18 +702,32 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
         // physical line numbers stay aligned.
         for (auto rit = skippedNewlines.rbegin(); rit != skippedNewlines.rend(); ++rit)
             queue.push_front(std::move(*rit));
+        if (isTopLevel)
+            frontierSize += skippedNewlines.size();
         for (auto rit = replaced.rbegin(); rit != replaced.rend(); ++rit)
             queue.push_front(std::move(*rit));
     }
 }
 
 std::vector<PPToken> Preprocessor::expandTokens(const std::vector<PPToken> &input,
-                                                bool allowMultilineArgs)
+                                                bool allowMultilineArgs, bool inIfExpr)
 {
+    if (fatalAborted_)
+        return {};
+    DepthGuard guard(expandDepth_);
+    if (expandDepth_ > kMaxExpandDepth)
+    {
+        const int64_t line = input.empty() ? 1 : input.front().line;
+        const int col = input.empty() ? 1 : input.front().col;
+        error(line, col, "macro expansion nesting too deep");
+        fatalAborted_ = true;
+        return {};
+    }
+
     std::deque<PPToken> queue(input.begin(), input.end());
     std::vector<PPToken> out;
     out.reserve(input.size());
-    expandInto(queue, out, allowMultilineArgs);
+    expandInto(queue, out, allowMultilineArgs, inIfExpr);
     return out;
 }
 

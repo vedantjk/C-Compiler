@@ -2,8 +2,8 @@
 """diff_pp.py — Differential preprocessor test: cc89 -E vs host cc -E -P.
 
 Runs tests/preprocessor/torture.c through both `cc89 -E` and the host C
-compiler's preprocessor (`gcc -E -P` or `clang -E -P`), normalizes horizontal
-and vertical whitespace, and asserts the token output matches byte-for-byte.
+compiler's preprocessor (`gcc -E -P -std=c99 -undef` or `clang -E -P -std=c99
+-undef`) and compares their C preprocessing token sequences for exact equality.
 
 Usage:
     diff_pp.py <path-to-cc89>
@@ -14,14 +14,24 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Match C preprocessing tokens: prefixed/plain string & char literals,
+# identifiers, numbers, 3/2/1-char punctuators.
+PP_TOKEN_RE = re.compile(
+    r"""
+      (?:u8|[LuU])?"(?:\\.|[^"\\])*"
+    | (?:u8|[LuU])?'(?:\\.|[^'\\])*'
+    | [A-Za-z_][A-Za-z0-9_]*
+    | (?:\d+(?:\.\d*)?|\.\d+)(?:[eEpP][+-]?\d+)?[A-Za-z0-9_]*
+    | \.\.\.|<<=|>>=|\#\#|->|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[+\-*/%&^|]=
+    | [()\[\]{}.,;?:~+\-*/%&|^!=<>\#]
+    | \S
+    """,
+    re.VERBOSE,
+)
 
-def normalize(text: str) -> str:
-    # Collapse whitespace runs to single spaces and normalize spacing around
-    # punctuation so formatting differences don't mask real token diffs.
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    joined = "\n".join(lines)
-    joined = re.sub(r"[ \t]+", " ", joined)
-    return joined
+
+def tokenize(text: str) -> list[str]:
+    return PP_TOKEN_RE.findall(text)
 
 
 def main() -> int:
@@ -36,25 +46,36 @@ def main() -> int:
         return 0
 
     src = Path(__file__).resolve().parent / "torture.c"
-    ours = subprocess.run([cc89, "-E", str(src)], capture_output=True, text=True, timeout=15)
+    ours = subprocess.run([cc89, "-E", "-std=c99", str(src)], capture_output=True, text=True, timeout=15)
     if ours.returncode != 0:
         print(f"FAIL: cc89 -E exited {ours.returncode}:\n{ours.stderr}", file=sys.stderr)
         return 1
 
-    ref = subprocess.run([host_cc, "-E", "-P", str(src)], capture_output=True, text=True, timeout=15)
+    ref = subprocess.run(
+        [host_cc, "-E", "-P", "-std=c99", "-undef", str(src)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
     if ref.returncode != 0:
         print(f"FAIL: {host_cc} -E -P exited {ref.returncode}:\n{ref.stderr}", file=sys.stderr)
         return 1
 
-    o_norm = normalize(ours.stdout)
-    r_norm = normalize(ref.stdout)
-    if o_norm != r_norm:
-        print("FAIL: cc89 -E output differs from host preprocessor!", file=sys.stderr)
-        print("--- cc89 -E ---\n" + o_norm, file=sys.stderr)
-        print("--- host -E -P ---\n" + r_norm, file=sys.stderr)
+    o_toks = tokenize(ours.stdout)
+    r_toks = tokenize(ref.stdout)
+    if o_toks != r_toks:
+        print("FAIL: cc89 -E token stream differs from host preprocessor!", file=sys.stderr)
+        for idx in range(max(len(o_toks), len(r_toks))):
+            ot = o_toks[idx] if idx < len(o_toks) else "<EOF>"
+            rt = r_toks[idx] if idx < len(r_toks) else "<EOF>"
+            if ot != rt:
+                print(f"First mismatch at token #{idx}: cc89={ot!r} vs host={rt!r}", file=sys.stderr)
+                print("  cc89 context:", o_toks[max(0, idx - 5) : idx + 8], file=sys.stderr)
+                print("  host context:", r_toks[max(0, idx - 5) : idx + 8], file=sys.stderr)
+                break
         return 1
 
-    print(f"PASS: cc89 -E matches {Path(host_cc).name} -E -P byte-for-byte")
+    print(f"PASS: cc89 -E matches {Path(host_cc).name} -E -P ({len(o_toks)} tokens)")
     return 0
 
 

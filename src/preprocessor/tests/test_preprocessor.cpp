@@ -1,9 +1,11 @@
 #include "preprocessor/Preprocessor.h"
 #include "support/TestAssert.h"
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -42,6 +44,24 @@ std::string norm(const std::string &s)
     return out;
 }
 
+std::filesystem::path makeUniqueTempDir(const std::string &prefix)
+{
+    static std::atomic<uint64_t> counter{0};
+    std::random_device rd;
+    const uint64_t suffix = (static_cast<uint64_t>(rd()) << 32) ^ ++counter;
+    return std::filesystem::temp_directory_path() / (prefix + "_" + std::to_string(suffix));
+}
+
+struct TempDirGuard
+{
+    std::filesystem::path dir;
+    ~TempDirGuard()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
 std::string runPP(const std::string &src, PPOptions opts = {}, bool expectError = false,
                   const std::string &file = "<test>")
 {
@@ -49,9 +69,17 @@ std::string runPP(const std::string &src, PPOptions opts = {}, bool expectError 
     Preprocessor pp(diag, std::move(opts));
     std::string out = pp.preprocess(src, file);
     if (expectError)
+    {
+        if (!diag.hasErrors())
+            std::cerr << "Expected preprocessor error, but succeeded with output:\n" << out << '\n';
         CC_CHECK(diag.hasErrors());
+    }
     else
+    {
+        if (diag.hasErrors())
+            diag.print();
         CC_CHECK(!diag.hasErrors());
+    }
     return out;
 }
 
@@ -118,7 +146,12 @@ void testHideSetsAndRecursionGuards()
     CC_CHECK(norm(runPP("#define INC(x) ((x) + 1)\n"
                         "INC(INC(0))\n")) == "((((0) + 1)) + 1)");
 
-    // Prosser hide-set intersection edge case: F(F(1)) where F expands to self.
+    // Prosser hide-set intersection: f(2)(9) -> 2*9*g (canonical Dave Prosser example).
+    CC_CHECK(norm(runPP("#define f(a) a*g\n"
+                        "#define g(a) f(a)\n"
+                        "f(2)(9)\n")) == "2*9*g");
+
+    // Function-like macro passed as argument expands inside outer parameter.
     CC_CHECK(norm(runPP("#define G(x) (x + 10)\n"
                         "#define F(a) a\n"
                         "F(G(5))\n")) == "(5 + 10)");
@@ -216,7 +249,8 @@ void testDirectivesPredefinedAndIncludes()
 
     // Real filesystem #include "..." + -I + macro-expanded #include + cycle guard.
     namespace fs = std::filesystem;
-    const fs::path tmpDir = fs::temp_directory_path() / "cc89_pp_unit_test";
+    const fs::path tmpDir = makeUniqueTempDir("cc89_pp_unit_test");
+    TempDirGuard tmpGuard{tmpDir};
     fs::create_directories(tmpDir / "inc");
     {
         std::ofstream h(tmpDir / "inc" / "hdr.h");
@@ -226,6 +260,10 @@ void testDirectivesPredefinedAndIncludes()
         std::ofstream cyc(tmpDir / "inc" / "cycle.h");
         cyc << "#include \"cycle.h\"\n";
     }
+    {
+        std::ofstream unbal(tmpDir / "inc" / "unbalanced.h");
+        unbal << "#if 1\nint inside;\n";
+    }
     PPOptions incOpts;
     incOpts.includeDirs.push_back((tmpDir / "inc").string());
     CC_CHECK(norm(runPP("#define MY_HDR \"hdr.h\"\n"
@@ -233,29 +271,21 @@ void testDirectivesPredefinedAndIncludes()
                         "int x = FROM_HDR;\n",
                         incOpts)) == "int x = 55;");
     runPP("#include \"cycle.h\"\n", incOpts, /*expectError=*/true);
+    // Unbalanced #if inside an included header must be diagnosed.
+    runPP("#include \"unbalanced.h\"\n#endif\n", incOpts, /*expectError=*/true);
 
     // Builtin <limits.h> and <stdio.h> headers.
     CC_CHECK(norm(runPP("#include <limits.h>\n"
                         "#if CHAR_BIT == 8 && INT_MAX == 2147483647\n"
                         "int ok = 1;\n"
                         "#endif\n")) == "int ok = 1;");
-
-    fs::remove_all(tmpDir);
 }
 
 void testPragmaOnceAndMacroStack()
 {
     namespace fs = std::filesystem;
-    const fs::path tmpDir = fs::temp_directory_path() / "cc89_pp_pragma_test";
-    struct TempDirGuard
-    {
-        fs::path dir;
-        ~TempDirGuard()
-        {
-            std::error_code ec;
-            fs::remove_all(dir, ec);
-        }
-    } guard{tmpDir};
+    const fs::path tmpDir = makeUniqueTempDir("cc89_pp_pragma_test");
+    TempDirGuard guard{tmpDir};
 
     fs::create_directories(tmpDir / "sub");
 
@@ -408,6 +438,215 @@ void testPragmaOnceAndMacroStack()
                         "int s = STAY;\n")) == "int s = 20;");
 }
 
+void testConformanceAndSafetyFixes()
+{
+    // C1: C99 §6.10.3.3 — '##' arriving via macro argument must NOT paste.
+    CC_CHECK(norm(runPP("#define hash_hash # ## #\n"
+                        "#define mkstr(a) # a\n"
+                        "#define in_between(a) mkstr(a)\n"
+                        "#define join(c, d) in_between(c hash_hash d)\n"
+                        "char p[] = join(x, y);\n")) == "char p[] = \"x ## y\";");
+
+    // C1 (second half): argument ending in '##' must not suppress pre-expansion
+    // of the next parameter.
+    CC_CHECK(norm(runPP("#define VAL 99\n"
+                        "#define HASH_HASH # ## #\n"
+                        "#define PAIR(a, b) a b\n"
+                        "PAIR(HASH_HASH, VAL)\n")) == "## 99");
+
+    // C2: GNU named variadic `args...` (multi-arg, 0-arg, and `, ## args` elision).
+    CC_CHECK(norm(runPP("#define L(fmt, args...) printf(fmt, args)\n"
+                        "#define M(fmt, args...) f(fmt, ## args)\n"
+                        "L(\"%d %d\", 1, 2);\n"
+                        "M(\"x\");\n"
+                        "M(\"x\", 1, 2);\n")) ==
+             "printf(\"%d %d\", 1, 2); f(\"x\"); f(\"x\", 1, 2);");
+
+    // C4 & M8: consecutive #line directives compute delta from physical line,
+    // strict digit validation, filename unescaping, and no INT_MAX overflow UB.
+    CC_CHECK(norm(runPP("#line 100\n"
+                        "#line 200\n"
+                        "int a = __LINE__;\n"
+                        "#line 50 \"dir\\\\sub.c\"\n"
+                        "char *f = __FILE__;\n"
+                        "#line 2147483647\n"
+                        "\n"
+                        "int big = __LINE__;\n")) ==
+             "int a = 200; char *f = \"dir\\\\sub.c\"; int big = 2147483648;");
+    runPP("#line 0x10\n", {}, /*expectError=*/true);
+    runPP("#line 10abc\n", {}, /*expectError=*/true);
+    runPP("#line 0\n", {}, /*expectError=*/true);
+    runPP("#line 2147483648\n", {}, /*expectError=*/true);
+
+    // C5: `defined` produced by a macro works even when the operand IS defined.
+    CC_CHECK(norm(runPP("#define FOO 1\n"
+                        "#define IS_FOO defined(FOO)\n"
+                        "#define D defined\n"
+                        "#define ID(x) x\n"
+                        "#if IS_FOO && D FOO && ID(defined(FOO)) && !defined(NOT_HERE)\n"
+                        "int ok = 1;\n"
+                        "#endif\n")) == "int ok = 1;");
+
+    // C7 & M6: deep #if nesting, deep unary ops, deep macro nesting, and macro
+    // bombs must fail cleanly without crashing.
+    {
+        std::string deepParen = "#if ";
+        for (int i = 0; i < 250; ++i)
+            deepParen += "(";
+        deepParen += "1";
+        for (int i = 0; i < 250; ++i)
+            deepParen += ")";
+        deepParen += "\nint x;\n#endif\n";
+        runPP(deepParen, {}, /*expectError=*/true);
+
+        std::string deepUnary = "#if ";
+        for (int i = 0; i < 250; ++i)
+            deepUnary += "-";
+        deepUnary += "1\nint x;\n#endif\n";
+        runPP(deepUnary, {}, /*expectError=*/true);
+
+        std::string deepMacro = "#define ID(x) x\n";
+        for (int i = 0; i < 280; ++i)
+            deepMacro += "ID(";
+        deepMacro += "1";
+        for (int i = 0; i < 280; ++i)
+            deepMacro += ")";
+        deepMacro += "\n";
+        runPP(deepMacro, {}, /*expectError=*/true);
+
+        std::string bomb = "#define B0 x x\n";
+        for (int i = 1; i <= 25; ++i)
+            bomb += "#define B" + std::to_string(i) + " B" + std::to_string(i - 1) + " B" +
+                    std::to_string(i - 1) + "\n";
+        bomb += "B25\n";
+        runPP(bomb, {}, /*expectError=*/true);
+
+        // B2 regression: nested parameter-duplicating macro bomb must hit token
+        // budget inside substituteArgs before OOM.
+        std::string paramBomb = "#define DUP10(x) x x x x x x x x x x\n"
+                                "DUP10(DUP10(DUP10(DUP10(DUP10(DUP10(DUP10(1)))))))\n";
+        runPP(paramBomb, {}, /*expectError=*/true);
+
+        // B1 regression: many independent top-level expansions must NOT trip the
+        // per-expansion budget.
+        std::string many = "#define ONE 1\n";
+        many.reserve(250000 * 3);
+        for (int i = 0; i < 210000; ++i)
+            many += "ONE ";
+        many += "\n";
+        const std::string manyOut = runPP(many);
+        CC_CHECK(!manyOut.empty());
+    }
+
+    // Escape special characters in __FILE__ after #line with escapes, and
+    // multi-line spliced #line directive.
+    CC_CHECK(norm(runPP("#line 1 \"a\\nb.c\"\n"
+                        "char *f = __FILE__;\n"
+                        "#line 300 \\\n"
+                        "\"spliced.c\"\n"
+                        "int ln = __LINE__;\n")) == "char *f = \"a\\nb.c\"; int ln = 300;");
+
+    // Wide/UTF character literals: full width for L'\x100' and unsigned U'a'.
+    CC_CHECK(norm(runPP("#if L'\\x100' == 256 && (U'a' - 98 > 0)\n"
+                        "int utf_ok = 1;\n"
+                        "#endif\n")) == "int utf_ok = 1;");
+
+    // M1: wide/UTF string & char literal prefixes + separator prevention.
+    CC_CHECK(norm(runPP("#define W(s) L ## s\n"
+                        "#define U8(s) u8 ## s\n"
+                        "#define P L\n"
+                        "#if L'a' == 97\n"
+                        "W(\"hi\") U8(\"ok\") P\"sep\"\n"
+                        "#endif\n")) == "L\"hi\" u8\"ok\" L \"sep\"");
+
+    // M2: stray '#' (including trailing '#') diagnosed at #define time, plus
+    // `#define F(a,)`, `#define defined`, `#undef defined`, and bad __VA_ARGS__.
+    runPP("#define F(x) x #\n", {}, /*expectError=*/true);
+    runPP("#define F(x) # y\n", {}, /*expectError=*/true);
+    runPP("#define F(a,) a\n", {}, /*expectError=*/true);
+    runPP("#define defined 1\n", {}, /*expectError=*/true);
+    runPP("#undef defined\n", {}, /*expectError=*/true);
+    runPP("#define F(x) __VA_ARGS__\n", {}, /*expectError=*/true);
+    runPP("#define F(__VA_ARGS__) 1\n", {}, /*expectError=*/true);
+
+    // M3: arguments pre-expanded once per argument (`TWICE(__COUNTER__)` -> `0 0`).
+    CC_CHECK(norm(runPP("#define TWICE(x) x x\n"
+                        "TWICE(__COUNTER__)\n")) == "0 0");
+
+    // M7: ordered CLI -D / -U actions, function-like -D, and invalid -D rejection.
+    {
+        PPOptions ordOpts;
+        ordOpts.macroActions.push_back({true, "FOO", "1"});
+        ordOpts.macroActions.push_back({false, "FOO", ""});
+        ordOpts.macroActions.push_back({true, "FOO", "2"});
+        ordOpts.macroActions.push_back({true, "MAX(a,b)", "((a)>(b)?(a):(b))"});
+        CC_CHECK(norm(runPP("int x = FOO; int y = MAX(3, 5);\n", ordOpts)) ==
+                 "int x = 2; int y = ((3)>(5)?(3):(5));");
+
+        PPOptions bad1;
+        bad1.macroActions.push_back({true, "1X", "1"});
+        runPP("int a;\n", bad1, /*expectError=*/true);
+
+        PPOptions bad2;
+        bad2.macroActions.push_back({true, "A B", "1"});
+        runPP("int a;\n", bad2, /*expectError=*/true);
+
+        PPOptions bad3;
+        bad3.macroActions.push_back({true, "F(a)x)", "1"});
+        runPP("int a;\n", bad3, /*expectError=*/true);
+    }
+
+    // M9: target-dependent char signedness (aarch64-linux unsigned char vs x86_64 signed).
+    {
+        PPOptions armOpts;
+        armOpts.target = TargetTriple::AArch64Linux;
+        CC_CHECK(norm(runPP("#include <limits.h>\n"
+                            "#if defined(__CHAR_UNSIGNED__) && CHAR_MIN == 0 && '\\xff' > 0\n"
+                            "int ok = 1;\n"
+                            "#endif\n",
+                            armOpts)) == "int ok = 1;");
+
+        PPOptions x86Opts;
+        x86Opts.target = TargetTriple::X86_64Linux;
+        CC_CHECK(norm(runPP("#include <limits.h>\n"
+                            "#if !defined(__CHAR_UNSIGNED__) && CHAR_MIN == -128 && '\\xff' < 0\n"
+                            "#if defined(__x86_64) && defined(_LP64) && __CHAR_BIT__ == 8 && "
+                            "__SIZEOF_POINTER__ == 8\n"
+                            "int ok = 1;\n"
+                            "#endif\n"
+                            "#endif\n",
+                            x86Opts)) == "int ok = 1;");
+    }
+
+    // Invalid integer suffixes in #if expressions.
+    runPP("#if 1uu\n#endif\n", {}, /*expectError=*/true);
+    runPP("#if 1lul\n#endif\n", {}, /*expectError=*/true);
+
+    // 3-level nested #if / #elif / #else.
+    CC_CHECK(norm(runPP("#if 1\n"
+                        "  #if 0\n"
+                        "    int bad1;\n"
+                        "  #elif 1\n"
+                        "    #if 0\n"
+                        "      int bad2;\n"
+                        "    #else\n"
+                        "      int deep_ok = 7;\n"
+                        "    #endif\n"
+                        "  #else\n"
+                        "    int bad3;\n"
+                        "  #endif\n"
+                        "#endif\n")) == "int deep_ok = 7;");
+
+    // Serializer token-pasting prevention: `+ +`, `- -`, `/ /`, `a - > b`, `x . 1`.
+    CC_CHECK(norm(runPP("#define PLUS +\n"
+                        "#define MINUS -\n"
+                        "#define SLASH /\n"
+                        "#define GT >\n"
+                        "#define DOT .\n"
+                        "PLUS PLUS MINUS MINUS SLASH SLASH a MINUS GT b x DOT 1\n")) ==
+             "+ + - - / / a - > b x . 1");
+}
+
 } // namespace
 
 int main()
@@ -419,6 +658,7 @@ int main()
     testConditionalsAndIfExprEval();
     testDirectivesPredefinedAndIncludes();
     testPragmaOnceAndMacroStack();
+    testConformanceAndSafetyFixes();
     std::cout << "test_preprocessor: all assertions passed\n";
     return 0;
 }

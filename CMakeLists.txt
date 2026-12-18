@@ -176,9 +176,11 @@ if(BUILD_TESTING)
     # Driver CLI smoke tests (Issue #2, #5). All cross-platform: -E/-S never invoke
     # gcc, and the failure cases exit before any host tooling is touched.
     add_test(NAME cc89_cli_preprocess
-        COMMAND cc89 -E -DFOO=42 -UBAR
-                -o ${CMAKE_CURRENT_BINARY_DIR}/cli_torture.i
+        COMMAND cc89 -E -DFOO=42 -UBAR -o -
                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/preprocessor/torture.c)
+    set_tests_properties(cc89_cli_preprocess PROPERTIES
+        PASS_REGULAR_EXPRESSION "int cli_foo = 42;"
+        FAIL_REGULAR_EXPRESSION "error:|Sanitizer|runtime error:")
     add_test(NAME cc89_cli_emit_asm
         COMMAND cc89 -S -O2 -std=c23
                 -o ${CMAKE_CURRENT_BINARY_DIR}/cli_simple1.s

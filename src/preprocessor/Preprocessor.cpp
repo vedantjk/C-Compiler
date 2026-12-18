@@ -2,9 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 
 namespace cc::pp
@@ -19,6 +24,105 @@ bool isIdentStart(char c) { return std::isalpha(static_cast<unsigned char>(c)) |
 bool isIdentContinue(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
 
 bool isDigit(char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; }
+
+bool isValidIdent(const std::string &s)
+{
+    if (s.empty() || !isIdentStart(s[0]))
+        return false;
+    for (size_t i = 1; i < s.size(); ++i)
+        if (!isIdentContinue(s[i]))
+            return false;
+    return true;
+}
+
+std::string unescapeCString(const std::string &inner)
+{
+    std::string out;
+    out.reserve(inner.size());
+    for (size_t i = 0; i < inner.size(); ++i)
+    {
+        if (inner[i] == '\\' && i + 1 < inner.size())
+        {
+            ++i;
+            switch (inner[i])
+            {
+            case '\\':
+                out.push_back('\\');
+                break;
+            case '"':
+                out.push_back('"');
+                break;
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            default:
+                out.push_back(inner[i]);
+                break;
+            }
+        }
+        else
+        {
+            out.push_back(inner[i]);
+        }
+    }
+    return out;
+}
+
+void formatDateAndTime(std::string &dateLit, std::string &timeLit)
+{
+    static const char *const kMonths[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                            "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    std::time_t now = std::time(nullptr);
+    bool useUtc = false;
+    if (const char *sde = std::getenv("SOURCE_DATE_EPOCH"); sde != nullptr && *sde != '\0')
+    {
+        int64_t epoch = 0;
+        const std::string sdeStr(sde);
+        const auto [ptr, ec] = std::from_chars(sdeStr.data(), sdeStr.data() + sdeStr.size(), epoch);
+        if (ec == std::errc{} && ptr == sdeStr.data() + sdeStr.size() && epoch >= 0)
+        {
+            now = static_cast<std::time_t>(epoch);
+            useUtc = true;
+        }
+    }
+
+    std::tm tmBuf{};
+    bool ok = false;
+#ifdef _WIN32
+    ok = useUtc ? (gmtime_s(&tmBuf, &now) == 0) : (localtime_s(&tmBuf, &now) == 0);
+#else
+    ok = useUtc ? (gmtime_r(&now, &tmBuf) != nullptr) : (localtime_r(&now, &tmBuf) != nullptr);
+#endif
+    if (!ok)
+    {
+        dateLit = "\"Jan  1 1970\"";
+        timeLit = "\"00:00:00\"";
+        return;
+    }
+
+    const int mon = (tmBuf.tm_mon >= 0 && tmBuf.tm_mon < 12) ? tmBuf.tm_mon : 0;
+    char dBuf[32];
+    char tBuf[32];
+    std::snprintf(dBuf, sizeof(dBuf), "\"%s %2d %04d\"", kMonths[mon], tmBuf.tm_mday,
+                  tmBuf.tm_year + 1900);
+    std::snprintf(tBuf, sizeof(tBuf), "\"%02d:%02d:%02d\"", tmBuf.tm_hour, tmBuf.tm_min,
+                  tmBuf.tm_sec);
+    dateLit = dBuf;
+    timeLit = tBuf;
+}
+
+struct IncludeDepthGuard
+{
+    int &depth;
+    explicit IncludeDepthGuard(int &d) : depth(d) { ++depth; }
+    ~IncludeDepthGuard() { --depth; }
+};
 
 std::string dirOfPath(const std::string &path)
 {
@@ -82,6 +186,11 @@ bool needsSeparator(const PPToken &a, const PPToken &b)
         return true;
     if (a.kind == PPTokenKind::Number && (first == '+' || first == '-'))
         return true;
+    // Prevent an identifier like `L`, `u`, `U`, `u8` from fusing with a
+    // following string or character literal (`P"x"` -> `L "x"`, not `L"x"`).
+    if (a.kind == PPTokenKind::Ident &&
+        (b.kind == PPTokenKind::StringLit || b.kind == PPTokenKind::CharLit))
+        return true;
 
     // Prevent two punctuators from accidentally fusing into a longer punctuator
     // or comment delimiter (`//`, `/*`).
@@ -139,7 +248,7 @@ class Phase2Scanner
 {
     const std::string &src_;
     size_t pos_ = 0;
-    int line_ = 1;
+    int64_t line_ = 1;
     int col_ = 1;
 
     void skipLineSplices()
@@ -153,13 +262,13 @@ class Phase2Scanner
     }
 
   public:
-    Phase2Scanner(const std::string &src, int startLine) : src_(src), line_(startLine)
+    Phase2Scanner(const std::string &src, int64_t startLine) : src_(src), line_(startLine)
     {
         skipLineSplices();
     }
 
     bool atEnd() const { return pos_ >= src_.size(); }
-    int line() const { return line_; }
+    int64_t line() const { return line_; }
     int col() const { return col_; }
 
     char peek() const { return pos_ < src_.size() ? src_[pos_] : '\0'; }
@@ -218,9 +327,27 @@ Preprocessor::Preprocessor(diag::DiagnosticEngine &diag, PPOptions opts)
     initPredefinedMacros();
 }
 
-void Preprocessor::error(int line, int col, const std::string &msg)
+void Preprocessor::error(int64_t line, int col, const std::string &msg)
 {
-    diag_.report(diag::DiagLevel::PREPROCESSOR, {line, col}, msg);
+    const int clampedLine = line > std::numeric_limits<int>::max()
+                                ? std::numeric_limits<int>::max()
+                                : (line < 1 ? 1 : static_cast<int>(line));
+    diag_.report(diag::DiagLevel::PREPROCESSOR, {clampedLine, col}, msg);
+}
+
+SharedFileName Preprocessor::internFile(const std::string &name)
+{
+    auto it = fileInternPool_.find(name);
+    if (it != fileInternPool_.end())
+        return it->second;
+    auto ptr = std::make_shared<const std::string>(name);
+    fileInternPool_.emplace(name, ptr);
+    return ptr;
+}
+
+bool Preprocessor::isPlainCharUnsigned() const
+{
+    return opts_.target == driver::TargetTriple::AArch64Linux;
 }
 
 void Preprocessor::defineObjectMacro(const std::string &name, const std::string &value)
@@ -242,13 +369,70 @@ void Preprocessor::defineObjectMacro(const std::string &name, const std::string 
     macros_[name] = std::move(m);
 }
 
+void Preprocessor::applyCliDefine(const std::string &name, const std::string &value)
+{
+    if (name.find('\n') != std::string::npos || name.find('\r') != std::string::npos ||
+        value.find('\n') != std::string::npos || value.find('\r') != std::string::npos)
+    {
+        error(1, 1, "newline in -D macro definition '" + name + "'");
+        return;
+    }
+
+    const size_t parenPos = name.find('(');
+    if (parenPos == std::string::npos)
+    {
+        if (!isValidIdent(name))
+        {
+            error(1, 1, "invalid macro name '" + name + "' in -D option");
+            return;
+        }
+    }
+    else
+    {
+        const std::string base = name.substr(0, parenPos);
+        if (!isValidIdent(base) || name.find(')', parenPos) != name.size() - 1)
+        {
+            error(1, 1, "invalid function-like macro '" + name + "' in -D option");
+            return;
+        }
+    }
+
+    const std::string synthetic = "#define " + name + (value.empty() ? "" : " " + value) + "\n";
+    auto toks = tokenize(synthetic, "<command-line>", 1);
+    std::vector<PPToken> dirLine;
+    for (auto &t : toks)
+    {
+        if (t.kind == PPTokenKind::Newline || t.kind == PPTokenKind::Eof)
+            break;
+        dirLine.push_back(std::move(t));
+    }
+    handleDefine(dirLine);
+}
+
+void Preprocessor::applyCliUndef(const std::string &name)
+{
+    if (!isValidIdent(name) || name == "defined")
+    {
+        error(1, 1, "invalid macro name '" + name + "' in -U option");
+        return;
+    }
+    macros_.erase(name);
+}
+
 void Preprocessor::initPredefinedMacros()
 {
     // Standard ISO C predefined macros.
     defineObjectMacro("__STDC__", "1");
     defineObjectMacro("__STDC_HOSTED__", "1");
-    defineObjectMacro("__DATE__", "\"Dec 18 2026\"");
-    defineObjectMacro("__TIME__", "\"00:00:00\"");
+    std::string dateLit;
+    std::string timeLit;
+    formatDateAndTime(dateLit, timeLit);
+    defineObjectMacro("__DATE__", dateLit);
+    defineObjectMacro("__TIME__", timeLit);
+    defineObjectMacro("__CHAR_BIT__", "8");
+    defineObjectMacro("__SIZEOF_INT__", "4");
+    defineObjectMacro("__SIZEOF_LONG__", "8");
+    defineObjectMacro("__SIZEOF_POINTER__", "8");
 
     switch (opts_.stdMode)
     {
@@ -270,8 +454,10 @@ void Preprocessor::initPredefinedMacros()
     {
     case driver::TargetTriple::X86_64Linux:
         defineObjectMacro("__x86_64__", "1");
+        defineObjectMacro("__x86_64", "1");
         defineObjectMacro("__amd64__", "1");
         defineObjectMacro("__LP64__", "1");
+        defineObjectMacro("_LP64", "1");
         defineObjectMacro("__linux__", "1");
         defineObjectMacro("__unix__", "1");
         defineObjectMacro("__ELF__", "1");
@@ -279,6 +465,8 @@ void Preprocessor::initPredefinedMacros()
     case driver::TargetTriple::AArch64Linux:
         defineObjectMacro("__aarch64__", "1");
         defineObjectMacro("__LP64__", "1");
+        defineObjectMacro("_LP64", "1");
+        defineObjectMacro("__CHAR_UNSIGNED__", "1");
         defineObjectMacro("__linux__", "1");
         defineObjectMacro("__unix__", "1");
         defineObjectMacro("__ELF__", "1");
@@ -286,6 +474,7 @@ void Preprocessor::initPredefinedMacros()
     case driver::TargetTriple::AArch64MacOS:
         defineObjectMacro("__aarch64__", "1");
         defineObjectMacro("__LP64__", "1");
+        defineObjectMacro("_LP64", "1");
         defineObjectMacro("__APPLE__", "1");
         defineObjectMacro("__MACH__", "1");
         break;
@@ -300,19 +489,64 @@ void Preprocessor::initPredefinedMacros()
         macros_[name] = std::move(b);
     }
 
-    // Apply CLI -D defines, then -U undefines.
-    for (const auto &def : opts_.defines)
-        defineObjectMacro(def.name, def.value);
-    for (const auto &u : opts_.undefines)
-        macros_.erase(u);
+    // Apply CLI -D / -U actions in exact command-line order when provided;
+    // otherwise fall back to separate defines then undefines vectors.
+    if (!opts_.macroActions.empty())
+    {
+        for (const auto &act : opts_.macroActions)
+        {
+            if (act.isDefine)
+                applyCliDefine(act.name, act.value);
+            else
+                applyCliUndef(act.name);
+        }
+    }
+    else
+    {
+        for (const auto &def : opts_.defines)
+            applyCliDefine(def.name, def.value);
+        for (const auto &u : opts_.undefines)
+            applyCliUndef(u);
+    }
 }
 
 std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std::string &filename,
-                                            int startLine)
+                                            int64_t startLine, bool suppressErrors)
 {
     const std::string src = normalizeLineEndings(rawSrc);
+    const SharedFileName filePtr = internFile(filename);
     Phase2Scanner sc(src, startLine);
     std::vector<PPToken> tokens;
+
+    auto scanQuotedLiteral =
+        [&](std::string prefix, int64_t tokLine, int tokCol, bool tokLeadSpace, bool tokAtBOL)
+    {
+        const char quote = sc.advance();
+        std::string lit = std::move(prefix);
+        lit.push_back(quote);
+        while (!sc.atEnd() && sc.peek() != '\n')
+        {
+            const char ch = sc.advance();
+            lit.push_back(ch);
+            if (ch == '\\' && !sc.atEnd() && sc.peek() != '\n')
+            {
+                lit.push_back(sc.advance());
+            }
+            else if (ch == quote)
+            {
+                break;
+            }
+        }
+        PPToken tok;
+        tok.kind = (quote == '"') ? PPTokenKind::StringLit : PPTokenKind::CharLit;
+        tok.text = std::move(lit);
+        tok.file = filePtr;
+        tok.line = tokLine;
+        tok.col = tokCol;
+        tok.leadingSpace = tokLeadSpace;
+        tok.atBOL = tokAtBOL;
+        tokens.push_back(std::move(tok));
+    };
 
     bool atBOL = true;
     bool leadingSpace = false;
@@ -335,7 +569,7 @@ std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std
             PPToken nl;
             nl.kind = PPTokenKind::Newline;
             nl.text = "\n";
-            nl.file = filename;
+            nl.file = filePtr;
             nl.line = sc.line();
             nl.col = sc.col();
             nl.atBOL = atBOL;
@@ -358,7 +592,7 @@ std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std
         }
         if (c == '/' && sc.peekNext() == '*')
         {
-            const int startL = sc.line();
+            const int64_t startL = sc.line();
             const int startC = sc.col();
             sc.advance();
             sc.advance();
@@ -374,16 +608,37 @@ std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std
                 }
                 sc.advance();
             }
-            if (!closed)
+            if (!closed && !suppressErrors)
                 error(startL, startC, "unterminated block comment");
             leadingSpace = true;
             continue;
         }
 
-        const int tokLine = sc.line();
+        const int64_t tokLine = sc.line();
         const int tokCol = sc.col();
 
-        // Identifier (or L"..." / L'...' wide literal prefix if followed by quote).
+        // Prefixed string or character literal: u8"...", u8'...', L"...", u"...", U"...", L'...',
+        // u'...', U'...'.
+        if (c == 'u' && sc.peekNext() == '8' && (sc.peekAt(2) == '"' || sc.peekAt(2) == '\''))
+        {
+            std::string prefix;
+            prefix.push_back(sc.advance());
+            prefix.push_back(sc.advance());
+            scanQuotedLiteral(std::move(prefix), tokLine, tokCol, leadingSpace, atBOL);
+            atBOL = false;
+            leadingSpace = false;
+            continue;
+        }
+        if ((c == 'L' || c == 'u' || c == 'U') && (sc.peekNext() == '"' || sc.peekNext() == '\''))
+        {
+            std::string prefix(1, sc.advance());
+            scanQuotedLiteral(std::move(prefix), tokLine, tokCol, leadingSpace, atBOL);
+            atBOL = false;
+            leadingSpace = false;
+            continue;
+        }
+
+        // Identifier.
         if (isIdentStart(c))
         {
             std::string ident;
@@ -392,7 +647,7 @@ std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std
             PPToken tok;
             tok.kind = PPTokenKind::Ident;
             tok.text = std::move(ident);
-            tok.file = filename;
+            tok.file = filePtr;
             tok.line = tokLine;
             tok.col = tokCol;
             tok.leadingSpace = leadingSpace;
@@ -428,7 +683,7 @@ std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std
             PPToken tok;
             tok.kind = PPTokenKind::Number;
             tok.text = std::move(num);
-            tok.file = filename;
+            tok.file = filePtr;
             tok.line = tokLine;
             tok.col = tokCol;
             tok.leadingSpace = leadingSpace;
@@ -439,33 +694,10 @@ std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std
             continue;
         }
 
-        // String or character literal.
+        // Unprefixed string or character literal.
         if (c == '"' || c == '\'')
         {
-            const char quote = sc.advance();
-            std::string lit(1, quote);
-            while (!sc.atEnd() && sc.peek() != '\n')
-            {
-                const char ch = sc.advance();
-                lit.push_back(ch);
-                if (ch == '\\' && !sc.atEnd() && sc.peek() != '\n')
-                {
-                    lit.push_back(sc.advance());
-                }
-                else if (ch == quote)
-                {
-                    break;
-                }
-            }
-            PPToken tok;
-            tok.kind = (quote == '"') ? PPTokenKind::StringLit : PPTokenKind::CharLit;
-            tok.text = std::move(lit);
-            tok.file = filename;
-            tok.line = tokLine;
-            tok.col = tokCol;
-            tok.leadingSpace = leadingSpace;
-            tok.atBOL = atBOL;
-            tokens.push_back(std::move(tok));
+            scanQuotedLiteral({}, tokLine, tokCol, leadingSpace, atBOL);
             atBOL = false;
             leadingSpace = false;
             continue;
@@ -508,7 +740,7 @@ std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std
                 PPToken tok;
                 tok.kind = PPTokenKind::Other;
                 tok.text.push_back(sc.advance());
-                tok.file = filename;
+                tok.file = filePtr;
                 tok.line = tokLine;
                 tok.col = tokCol;
                 tok.leadingSpace = leadingSpace;
@@ -523,7 +755,7 @@ std::vector<PPToken> Preprocessor::tokenize(const std::string &rawSrc, const std
         PPToken tok;
         tok.kind = PPTokenKind::Punct;
         tok.text = std::move(punct);
-        tok.file = filename;
+        tok.file = filePtr;
         tok.line = tokLine;
         tok.col = tokCol;
         tok.leadingSpace = leadingSpace;
@@ -613,8 +845,13 @@ std::optional<std::string> Preprocessor::findBuiltinHeader(const std::string &na
                "#define SCHAR_MIN (-128)\n"
                "#define SCHAR_MAX 127\n"
                "#define UCHAR_MAX 255\n"
+               "#ifdef __CHAR_UNSIGNED__\n"
+               "#define CHAR_MIN 0\n"
+               "#define CHAR_MAX UCHAR_MAX\n"
+               "#else\n"
                "#define CHAR_MIN SCHAR_MIN\n"
                "#define CHAR_MAX SCHAR_MAX\n"
+               "#endif\n"
                "#define SHRT_MIN (-32768)\n"
                "#define SHRT_MAX 32767\n"
                "#define USHRT_MAX 65535\n"
@@ -662,12 +899,16 @@ std::optional<std::string> Preprocessor::findBuiltinHeader(const std::string &na
                "#define INT8_MIN (-128)\n"
                "#define INT8_MAX 127\n"
                "#define UINT8_MAX 255\n"
+               "#define INT16_MIN (-32768)\n"
+               "#define INT16_MAX 32767\n"
+               "#define UINT16_MAX 65535\n"
                "#define INT32_MIN (-2147483647 - 1)\n"
                "#define INT32_MAX 2147483647\n"
                "#define UINT32_MAX 4294967295U\n"
                "#define INT64_MIN (-9223372036854775807L - 1L)\n"
                "#define INT64_MAX 9223372036854775807L\n"
                "#define UINT64_MAX 18446744073709551615UL\n"
+               "#define SIZE_MAX 18446744073709551615UL\n"
                "#endif\n";
     }
     if (name == "stdarg.h" || name == "wchar.h")
@@ -727,6 +968,12 @@ void Preprocessor::handleDefine(const std::vector<PPToken> &lineTokens)
         return;
     }
 
+    if (lineTokens[2].text == "defined")
+    {
+        error(lineTokens[2].line, lineTokens[2].col, "'defined' cannot be used as a macro name");
+        return;
+    }
+
     MacroDef macro;
     macro.name = lineTokens[2].text;
     size_t bodyStart = 3;
@@ -739,6 +986,7 @@ void Preprocessor::handleDefine(const std::vector<PPToken> &lineTokens)
         ++bodyStart; // consume '('
         bool closed = false;
         bool expectParam = true;
+        bool sawComma = false;
         std::unordered_set<std::string> seenParams;
 
         while (bodyStart < lineTokens.size())
@@ -746,6 +994,11 @@ void Preprocessor::handleDefine(const std::vector<PPToken> &lineTokens)
             const auto &t = lineTokens[bodyStart];
             if (t.isPunct(")"))
             {
+                if (sawComma && expectParam)
+                {
+                    error(t.line, t.col, "expected parameter name after ',' in macro definition");
+                    return;
+                }
                 ++bodyStart;
                 closed = true;
                 break;
@@ -756,6 +1009,7 @@ void Preprocessor::handleDefine(const std::vector<PPToken> &lineTokens)
                 {
                     ++bodyStart;
                     expectParam = true;
+                    sawComma = true;
                     continue;
                 }
                 error(t.line, t.col, "expected ',' or ')' in macro parameter list");
@@ -764,6 +1018,7 @@ void Preprocessor::handleDefine(const std::vector<PPToken> &lineTokens)
             if (t.isPunct("..."))
             {
                 macro.isVariadic = true;
+                macro.variadicParam = "__VA_ARGS__";
                 ++bodyStart;
                 if (bodyStart >= lineTokens.size() || !lineTokens[bodyStart].isPunct(")"))
                 {
@@ -779,17 +1034,23 @@ void Preprocessor::handleDefine(const std::vector<PPToken> &lineTokens)
                 error(t.line, t.col, "expected parameter name in macro definition");
                 return;
             }
+            if (t.text == "__VA_ARGS__")
+            {
+                error(t.line, t.col, "'__VA_ARGS__' cannot be used as a macro parameter name");
+                return;
+            }
             if (!seenParams.insert(t.text).second)
             {
                 error(t.line, t.col, "duplicate macro parameter '" + t.text + "'");
                 return;
             }
-            macro.params.push_back(t.text);
             ++bodyStart;
-            // Support GNU named variadic extension `args...`.
+            // Support GNU named variadic extension `args...`: store the variadic
+            // parameter separately from fixed `params`.
             if (bodyStart < lineTokens.size() && lineTokens[bodyStart].isPunct("..."))
             {
                 macro.isVariadic = true;
+                macro.variadicParam = t.text;
                 ++bodyStart;
                 if (bodyStart >= lineTokens.size() || !lineTokens[bodyStart].isPunct(")"))
                 {
@@ -800,6 +1061,7 @@ void Preprocessor::handleDefine(const std::vector<PPToken> &lineTokens)
                 closed = true;
                 break;
             }
+            macro.params.push_back(t.text);
             expectParam = false;
         }
 
@@ -813,18 +1075,52 @@ void Preprocessor::handleDefine(const std::vector<PPToken> &lineTokens)
     for (size_t i = bodyStart; i < lineTokens.size(); ++i)
     {
         if (lineTokens[i].kind != PPTokenKind::Newline)
-            macro.body.push_back(lineTokens[i]);
+        {
+            PPToken tok = lineTokens[i];
+            tok.isPasteOp = tok.isPunct("##");
+            macro.body.push_back(std::move(tok));
+        }
     }
     if (!macro.body.empty())
         macro.body.front().leadingSpace = false;
 
     // Validate ## placement (cannot appear at start or end of replacement list).
-    if (!macro.body.empty() &&
-        (macro.body.front().isPunct("##") || macro.body.back().isPunct("##")))
+    if (!macro.body.empty() && (macro.body.front().isPasteOp || macro.body.back().isPasteOp))
     {
         error(lineTokens[2].line, lineTokens[2].col,
               "'##' cannot appear at either end of a macro expansion");
         return;
+    }
+
+    // Validate function-like '#' stringification operands at definition time
+    // (C99 §6.10.3.2p1) and reject __VA_ARGS__ in non-variadic macros.
+    auto isMacroParam = [&](const std::string &id) -> bool
+    {
+        if (macro.isVariadic && macro.variadicParam && id == *macro.variadicParam)
+            return true;
+        return std::find(macro.params.begin(), macro.params.end(), id) != macro.params.end();
+    };
+
+    for (size_t i = 0; i < macro.body.size(); ++i)
+    {
+        const auto &bt = macro.body[i];
+        if (macro.isFunctionLike && bt.isPunct("#"))
+        {
+            if (i + 1 >= macro.body.size() || macro.body[i + 1].kind != PPTokenKind::Ident ||
+                !isMacroParam(macro.body[i + 1].text))
+            {
+                error(bt.line, bt.col, "'#' is not followed by a macro parameter");
+                return;
+            }
+            ++i; // skip validated parameter operand
+            continue;
+        }
+        if (bt.isIdent("__VA_ARGS__") &&
+            (!macro.isVariadic || !macro.variadicParam || *macro.variadicParam != "__VA_ARGS__"))
+        {
+            error(bt.line, bt.col, "'__VA_ARGS__' can only appear in a variadic macro");
+            return;
+        }
     }
 
     macros_[macro.name] = std::move(macro);
@@ -836,6 +1132,11 @@ void Preprocessor::handleUndef(const std::vector<PPToken> &lineTokens)
     {
         const auto &loc = lineTokens.size() >= 2 ? lineTokens[1] : lineTokens[0];
         error(loc.line, loc.col, "expected macro name after #undef");
+        return;
+    }
+    if (lineTokens[2].text == "defined")
+    {
+        error(lineTokens[2].line, lineTokens[2].col, "'defined' cannot be used as a macro name");
         return;
     }
     macros_.erase(lineTokens[2].text);
@@ -976,6 +1277,7 @@ void Preprocessor::handleInclude(const std::vector<PPToken> &lineTokens,
     if (includeDepth_ >= kMaxIncludeDepth)
     {
         error(loc.line, loc.col, "#include nesting too deep");
+        fatalAborted_ = true;
         return;
     }
 
@@ -990,10 +1292,11 @@ void Preprocessor::handleInclude(const std::vector<PPToken> &lineTokens,
         }
     }
 
-    ++includeDepth_;
-    auto incTokens = tokenize(headerSrc, resolvedFile, 1);
-    processFileTokens(incTokens, resolvedDir, resolvedFile, fileKey, out);
-    --includeDepth_;
+    {
+        IncludeDepthGuard guard(includeDepth_);
+        auto incTokens = tokenize(headerSrc, resolvedFile, 1);
+        processFileTokens(incTokens, resolvedDir, resolvedFile, fileKey, out);
+    }
 
     // Ensure a newline separates included contents from what follows.
     PPToken nl;
@@ -1004,8 +1307,8 @@ void Preprocessor::handleInclude(const std::vector<PPToken> &lineTokens,
     out.push_back(std::move(nl));
 }
 
-void Preprocessor::handleLine(const std::vector<PPToken> &lineTokens, std::string &logicalFile,
-                              int &lineDelta)
+void Preprocessor::handleLine(const std::vector<PPToken> &lineTokens, int64_t physLine,
+                              SharedFileName &logicalFile, int64_t &lineDelta)
 {
     const auto &loc = lineTokens.size() >= 2 ? lineTokens[1] : lineTokens[0];
     if (lineTokens.size() < 3)
@@ -1020,21 +1323,40 @@ void Preprocessor::handleLine(const std::vector<PPToken> &lineTokens, std::strin
         error(loc.line, loc.col, "expected integer line number after #line");
         return;
     }
-    try
-    {
-        const int targetLine = std::stoi(expanded[0].text);
-        lineDelta = targetLine - (loc.line + 1);
-    }
-    catch (...)
+
+    // Strict decimal-digits-only check per C99 §6.10.4p3 (range 1..2147483647).
+    const std::string &numStr = expanded[0].text;
+    const bool allDigits = !numStr.empty() && std::all_of(numStr.begin(), numStr.end(), isDigit);
+    int64_t targetLine = 0;
+    const auto [ptr, ec] =
+        std::from_chars(numStr.data(), numStr.data() + numStr.size(), targetLine);
+    if (!allDigits || ec != std::errc{} || ptr != numStr.data() + numStr.size() || targetLine < 1 ||
+        targetLine > 2147483647LL)
     {
         error(loc.line, loc.col, "invalid line number in #line directive");
         return;
     }
-    if (expanded.size() >= 2 && expanded[1].kind == PPTokenKind::StringLit &&
-        expanded[1].text.size() >= 2)
+
+    if (expanded.size() > 2)
     {
-        logicalFile = expanded[1].text.substr(1, expanded[1].text.size() - 2);
+        error(expanded[2].line, expanded[2].col, "extra tokens at end of #line directive");
+        return;
     }
+    if (expanded.size() == 2)
+    {
+        const auto &fn = expanded[1];
+        if (fn.kind != PPTokenKind::StringLit || fn.text.size() < 2 || fn.text.front() != '"' ||
+            fn.text.back() != '"')
+        {
+            error(fn.line, fn.col, "expected string literal filename in #line directive");
+            return;
+        }
+        logicalFile = internFile(unescapeCString(fn.text.substr(1, fn.text.size() - 2)));
+    }
+
+    // Compute delta against the physical line number (before applying any prior
+    // lineDelta) so consecutive #line directives never compound old offsets.
+    lineDelta = targetLine - (physLine + 1);
 }
 
 void Preprocessor::handlePragma(const std::vector<PPToken> &lineTokens,
@@ -1091,10 +1413,10 @@ void Preprocessor::handlePragma(const std::vector<PPToken> &lineTokens,
     }
 }
 
-void Preprocessor::handleDirective(const std::vector<PPToken> &lineTokens,
+void Preprocessor::handleDirective(const std::vector<PPToken> &lineTokens, int64_t physLine,
                                    const std::string &currentDir,
-                                   const std::string &physicalFileKey, std::string &logicalFile,
-                                   int &lineDelta, std::vector<CondFrame> &condStack,
+                                   const std::string &physicalFileKey, SharedFileName &logicalFile,
+                                   int64_t &lineDelta, std::vector<CondFrame> &condStack,
                                    std::vector<PPToken> &out)
 {
     // Null directive: lone '#' on a line.
@@ -1238,7 +1560,7 @@ void Preprocessor::handleDirective(const std::vector<PPToken> &lineTokens,
     }
     else if (dir == "line")
     {
-        handleLine(lineTokens, logicalFile, lineDelta);
+        handleLine(lineTokens, physLine, logicalFile, lineDelta);
     }
     else if (dir == "pragma")
     {
@@ -1264,8 +1586,8 @@ void Preprocessor::handleDirective(const std::vector<PPToken> &lineTokens,
                 msg.push_back(' ');
             msg += lineTokens[i].text;
         }
-        std::cerr << logicalFile << ':' << (dirTok.line + lineDelta) << ':' << dirTok.col
-                  << ": warning: #warning " << msg << '\n';
+        std::cerr << (logicalFile ? *logicalFile : std::string{}) << ':' << (physLine + lineDelta)
+                  << ':' << dirTok.col << ": warning: #warning " << msg << '\n';
     }
     else
     {
@@ -1278,8 +1600,8 @@ void Preprocessor::processFileTokens(const std::vector<PPToken> &tokens,
                                      const std::string &physicalFileKey, std::vector<PPToken> &out)
 {
     std::vector<CondFrame> condStack;
-    std::string logicalFile = currentFile;
-    int lineDelta = 0;
+    SharedFileName logicalFile = internFile(currentFile);
+    int64_t lineDelta = 0;
 
     size_t i = 0;
     const size_t n = tokens.size();
@@ -1288,22 +1610,31 @@ void Preprocessor::processFileTokens(const std::vector<PPToken> &tokens,
 
     while (i < n)
     {
+        if (fatalAborted_)
+            return;
+
         // Directive line: '#' at beginning of line.
         if (tokens[i].atBOL && tokens[i].isPunct("#"))
         {
             std::vector<PPToken> dirLine;
-            const int physLine = tokens[i].line;
+            int64_t endPhysLine = tokens[i].line;
             while (i < n && tokens[i].kind != PPTokenKind::Newline)
             {
+                endPhysLine = tokens[i].line;
                 PPToken t = tokens[i++];
                 t.file = logicalFile;
                 t.line += lineDelta;
                 dirLine.push_back(std::move(t));
             }
             if (i < n && tokens[i].kind == PPTokenKind::Newline)
+            {
+                endPhysLine = tokens[i].line;
                 ++i;
-            handleDirective(dirLine, currentDir, physicalFileKey, logicalFile, lineDelta, condStack,
-                            out);
+            }
+            handleDirective(dirLine, endPhysLine, currentDir, physicalFileKey, logicalFile,
+                            lineDelta, condStack, out);
+            if (fatalAborted_)
+                return;
 
             // Preserve line count for non-include directives so downstream diagnostics
             // report accurate source line numbers.
@@ -1313,7 +1644,7 @@ void Preprocessor::processFileTokens(const std::vector<PPToken> &tokens,
                 nl.kind = PPTokenKind::Newline;
                 nl.text = "\n";
                 nl.file = logicalFile;
-                nl.line = physLine + lineDelta;
+                nl.line = endPhysLine + lineDelta;
                 out.push_back(std::move(nl));
             }
             continue;
@@ -1322,7 +1653,7 @@ void Preprocessor::processFileTokens(const std::vector<PPToken> &tokens,
         // Inactive branch: skip until the next newline, keeping line numbers aligned.
         if (!isActive())
         {
-            const int physLine = tokens[i].line;
+            const int64_t physLine = tokens[i].line;
             while (i < n && tokens[i].kind != PPTokenKind::Newline)
                 ++i;
             if (i < n && tokens[i].kind == PPTokenKind::Newline)
@@ -1349,7 +1680,7 @@ void Preprocessor::processFileTokens(const std::vector<PPToken> &tokens,
         expandInto(chunk, out, /*allowMultilineArgs=*/true);
     }
 
-    if (!condStack.empty())
+    if (!condStack.empty() && !fatalAborted_)
     {
         error(condStack.back().line, 1, "unterminated #if/#ifdef/#ifndef conditional");
     }

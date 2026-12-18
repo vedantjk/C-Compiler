@@ -81,11 +81,11 @@ jobs:
 
       # Pass-count ratchet: bump the floor whenever a feature lands and the
       # count rises. Run both -O0 and -O2 so optimizer regressions are caught.
-      - name: c-testsuite single-exec -O0 (floor 134)
-        run: python3 tools/ctest.py --no-build --cc89 build/cc89 --min-pass 134
+      - name: c-testsuite single-exec -O0 (floor 135)
+        run: python3 tools/ctest.py --no-build --cc89 build/cc89 --min-pass 135
 
-      - name: c-testsuite single-exec -O2 (floor 134)
-        run: python3 tools/ctest.py --no-build --cc89 build/cc89 --opt=-O2 --min-pass 134
+      - name: c-testsuite single-exec -O2 (floor 135)
+        run: python3 tools/ctest.py --no-build --cc89 build/cc89 --opt=-O2 --min-pass 135
 
   macos-arm64:
     name: macos-arm64

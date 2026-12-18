@@ -72,6 +72,7 @@ static int run(const cc::driver::DriverOptions &opts)
     ppOpts.includeDirs = opts.includeDirs;
     ppOpts.defines = opts.defines;
     ppOpts.undefines = opts.undefines;
+    ppOpts.macroActions = opts.macroActions;
     ppOpts.target = opts.target;
     ppOpts.stdMode = opts.stdMode;
 

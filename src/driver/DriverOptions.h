@@ -30,9 +30,8 @@ enum class DriverStage
     LinkExecutable // --compile (default): assemble + link with gcc
 };
 
-// The -std= dialect. cc89 is C89-first, so the default is C89; the other
-// dialects are accepted on the command line but not yet distinguished
-// semantically.
+// The -std= dialect. cc89 is C89-first, so the default is C89; the preprocessor
+// uses this for __STDC_VERSION__ and standard-mode behavior.
 enum class CStandard
 {
     C89,
@@ -50,12 +49,19 @@ enum class TargetTriple
     AArch64MacOS
 };
 
-// A -D<name>[=<value>] macro definition. Parsed and stored for the future
-// preprocessor; the current pipeline does not act on them yet.
+// A -D<name>[=<value>] macro definition passed to the preprocessor.
 struct MacroDefine
 {
     std::string name;
     std::string value;
+};
+
+// Ordered -D / -U preprocessor macro action preserving CLI sequence.
+struct MacroAction
+{
+    bool isDefine = true; // true for -D, false for -U
+    std::string name;
+    std::string value; // used when isDefine == true
 };
 
 // Fully-parsed command line.
@@ -66,12 +72,13 @@ struct DriverOptions
     TargetTriple target = TargetTriple::X86_64Linux;
     tacky::OptimizationFlags optFlags;
     bool debugAST = false;
-    std::string inputPath;                // positional input file (required unless --help)
-    std::string outputPath;               // -o argument; "" means derive from inputPath
-    std::vector<std::string> includeDirs; // -I directories, in order
-    std::vector<MacroDefine> defines;     // -D macros, in order
-    std::vector<std::string> undefines;   // -U macro undefinitions, in order
-    std::vector<std::string> linkFlags;   // -L/-l entries, already in gcc form ("-Lfoo")
+    std::string inputPath;                 // positional input file (required unless --help)
+    std::string outputPath;                // -o argument; "" means derive from inputPath
+    std::vector<std::string> includeDirs;  // -I directories, in order
+    std::vector<MacroDefine> defines;      // -D macros, in order
+    std::vector<std::string> undefines;    // -U macro undefinitions, in order
+    std::vector<MacroAction> macroActions; // interleaved -D/-U actions, in exact CLI order
+    std::vector<std::string> linkFlags;    // -L/-l entries, already in gcc form ("-Lfoo")
 };
 
 // Result of parseDriverArgs: either usable options, or an error message
