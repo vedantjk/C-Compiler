@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cc::pp
@@ -35,6 +36,8 @@ class Preprocessor
     diag::DiagnosticEngine &diag_;
     PPOptions opts_;
     std::unordered_map<std::string, MacroDef> macros_;
+    std::unordered_map<std::string, std::vector<std::optional<MacroDef>>> macroStacks_;
+    std::unordered_set<std::string> pragmaOnceFiles_;
     int includeDepth_ = 0;
     int counter_ = 0;
 
@@ -60,16 +63,19 @@ class Preprocessor
 
     // --- Directive processing -----------------------------------------------
     void processFileTokens(const std::vector<PPToken> &tokens, const std::string &currentDir,
-                           const std::string &currentFile, std::vector<PPToken> &out);
+                           const std::string &currentFile, const std::string &physicalFileKey,
+                           std::vector<PPToken> &out);
     void handleDirective(const std::vector<PPToken> &lineTokens, const std::string &currentDir,
-                         std::string &logicalFile, int &lineDelta,
-                         std::vector<CondFrame> &condStack, std::vector<PPToken> &out);
+                         const std::string &physicalFileKey, std::string &logicalFile,
+                         int &lineDelta, std::vector<CondFrame> &condStack,
+                         std::vector<PPToken> &out);
     void handleDefine(const std::vector<PPToken> &lineTokens);
     void handleUndef(const std::vector<PPToken> &lineTokens);
     void handleInclude(const std::vector<PPToken> &lineTokens, const std::string &currentDir,
                        std::vector<PPToken> &out);
     void handleLine(const std::vector<PPToken> &lineTokens, std::string &logicalFile,
                     int &lineDelta);
+    void handlePragma(const std::vector<PPToken> &lineTokens, const std::string &physicalFileKey);
 
     // --- Builtin & filesystem #include resolution ---------------------------
     static std::optional<std::string> findBuiltinHeader(const std::string &name);

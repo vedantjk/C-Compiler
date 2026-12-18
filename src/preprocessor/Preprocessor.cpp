@@ -23,7 +23,29 @@ bool isDigit(char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; 
 std::string dirOfPath(const std::string &path)
 {
     const auto pos = path.find_last_of("/\\");
-    return pos == std::string::npos ? std::string(".") : path.substr(0, pos);
+    if (pos == std::string::npos)
+        return ".";
+    if (pos == 0)
+        return path.substr(0, 1);
+    return path.substr(0, pos);
+}
+
+std::string canonicalFileKey(const std::string &path)
+{
+    if (path.empty())
+        return path;
+    std::error_code ec;
+    const auto canon = std::filesystem::weakly_canonical(std::filesystem::path(path), ec);
+    if (!ec)
+        return canon.string();
+    return std::filesystem::path(path).lexically_normal().string();
+}
+
+bool isRegularFileNoThrow(const std::filesystem::path &p)
+{
+    std::error_code ec;
+    const auto st = std::filesystem::status(p, ec);
+    return !ec && std::filesystem::is_regular_file(st);
 }
 
 std::string normalizeLineEndings(const std::string &src)
@@ -662,7 +684,7 @@ std::optional<std::string> Preprocessor::resolveIncludePath(const std::string &h
     namespace fs = std::filesystem;
     if (fs::path(headerName).is_absolute())
     {
-        if (fs::exists(headerName))
+        if (isRegularFileNoThrow(headerName))
             return headerName;
         return std::nullopt;
     }
@@ -672,7 +694,7 @@ std::optional<std::string> Preprocessor::resolveIncludePath(const std::string &h
         if (dir.empty())
             return std::nullopt;
         const fs::path candidate = fs::path(dir) / headerName;
-        if (fs::exists(candidate) && fs::is_regular_file(candidate))
+        if (isRegularFileNoThrow(candidate))
             return candidate.string();
         return std::nullopt;
     };
@@ -823,11 +845,6 @@ void Preprocessor::handleInclude(const std::vector<PPToken> &lineTokens,
                                  const std::string &currentDir, std::vector<PPToken> &out)
 {
     const auto &loc = lineTokens.size() >= 2 ? lineTokens[1] : lineTokens[0];
-    if (includeDepth_ >= kMaxIncludeDepth)
-    {
-        error(loc.line, loc.col, "#include nesting too deep");
-        return;
-    }
     if (lineTokens.size() < 3)
     {
         error(loc.line, loc.col, "expected filename after #include");
@@ -886,36 +903,31 @@ void Preprocessor::handleInclude(const std::vector<PPToken> &lineTokens,
     std::string headerSrc;
     std::string resolvedFile = headerName;
     std::string resolvedDir = currentDir;
+    std::string fileKey;
     bool found = false;
+    bool isBuiltin = false;
+
+    auto tryFile = [&](const std::filesystem::path &p) -> bool
+    {
+        if (!isRegularFileNoThrow(p))
+            return false;
+        resolvedFile = p.string();
+        resolvedDir = dirOfPath(resolvedFile);
+        fileKey = canonicalFileKey(resolvedFile);
+        return true;
+    };
 
     if (!isAngled)
-    {
-        const std::filesystem::path localPath = std::filesystem::path(currentDir) / headerName;
-        if (std::filesystem::exists(localPath) && std::filesystem::is_regular_file(localPath))
-        {
-            headerSrc = readFileContents(localPath.string(), found);
-            if (found)
-            {
-                resolvedFile = localPath.string();
-                resolvedDir = dirOfPath(resolvedFile);
-            }
-        }
-    }
+        found = tryFile(std::filesystem::path(currentDir) / headerName);
 
     if (!found)
     {
         for (const auto &dir : opts_.includeDirs)
         {
-            const std::filesystem::path p = std::filesystem::path(dir) / headerName;
-            if (std::filesystem::exists(p) && std::filesystem::is_regular_file(p))
+            if (tryFile(std::filesystem::path(dir) / headerName))
             {
-                headerSrc = readFileContents(p.string(), found);
-                if (found)
-                {
-                    resolvedFile = p.string();
-                    resolvedDir = dirOfPath(resolvedFile);
-                    break;
-                }
+                found = true;
+                break;
             }
         }
     }
@@ -927,6 +939,8 @@ void Preprocessor::handleInclude(const std::vector<PPToken> &lineTokens,
             headerSrc = std::move(*builtin);
             resolvedFile = "<" + headerName + ">";
             resolvedDir = ".";
+            fileKey = "<builtin:" + headerName + ">";
+            isBuiltin = true;
             found = true;
         }
     }
@@ -935,12 +949,10 @@ void Preprocessor::handleInclude(const std::vector<PPToken> &lineTokens,
     {
         if (auto path = resolveIncludePath(headerName, isAngled, currentDir))
         {
-            headerSrc = readFileContents(*path, found);
-            if (found)
-            {
-                resolvedFile = *path;
-                resolvedDir = dirOfPath(resolvedFile);
-            }
+            resolvedFile = *path;
+            resolvedDir = dirOfPath(resolvedFile);
+            fileKey = canonicalFileKey(resolvedFile);
+            found = true;
         }
     }
 
@@ -950,9 +962,37 @@ void Preprocessor::handleInclude(const std::vector<PPToken> &lineTokens,
         return;
     }
 
+    if (pragmaOnceFiles_.count(fileKey) > 0)
+    {
+        PPToken nl;
+        nl.kind = PPTokenKind::Newline;
+        nl.text = "\n";
+        nl.file = loc.file;
+        nl.line = loc.line;
+        out.push_back(std::move(nl));
+        return;
+    }
+
+    if (includeDepth_ >= kMaxIncludeDepth)
+    {
+        error(loc.line, loc.col, "#include nesting too deep");
+        return;
+    }
+
+    if (!isBuiltin)
+    {
+        bool readOk = false;
+        headerSrc = readFileContents(resolvedFile, readOk);
+        if (!readOk)
+        {
+            error(loc.line, loc.col, "cannot open included file: '" + headerName + "'");
+            return;
+        }
+    }
+
     ++includeDepth_;
     auto incTokens = tokenize(headerSrc, resolvedFile, 1);
-    processFileTokens(incTokens, resolvedDir, resolvedFile, out);
+    processFileTokens(incTokens, resolvedDir, resolvedFile, fileKey, out);
     --includeDepth_;
 
     // Ensure a newline separates included contents from what follows.
@@ -997,8 +1037,63 @@ void Preprocessor::handleLine(const std::vector<PPToken> &lineTokens, std::strin
     }
 }
 
+void Preprocessor::handlePragma(const std::vector<PPToken> &lineTokens,
+                                const std::string &physicalFileKey)
+{
+    if (lineTokens.size() < 3 || lineTokens[2].kind != PPTokenKind::Ident)
+        return;
+
+    const std::string &name = lineTokens[2].text;
+    if (name == "once")
+    {
+        if (!physicalFileKey.empty())
+            pragmaOnceFiles_.insert(physicalFileKey);
+        return;
+    }
+
+    if (name == "push_macro" || name == "pop_macro")
+    {
+        // GCC/Clang/MSVC syntax: #pragma push_macro("NAME") / pop_macro("NAME").
+        // Identifiers inside these pragmas are intentionally not macro-expanded.
+        if (lineTokens.size() < 6 || !lineTokens[3].isPunct("(") ||
+            lineTokens[4].kind != PPTokenKind::StringLit || !lineTokens[5].isPunct(")"))
+            return;
+
+        const std::string &lit = lineTokens[4].text;
+        if (lit.size() < 2 || lit.front() != '"' || lit.back() != '"')
+            return;
+
+        const std::string macroName = lit.substr(1, lit.size() - 2);
+        if (macroName.empty())
+            return;
+
+        if (name == "push_macro")
+        {
+            auto it = macros_.find(macroName);
+            if (it != macros_.end())
+                macroStacks_[macroName].push_back(it->second);
+            else
+                macroStacks_[macroName].push_back(std::nullopt);
+        }
+        else
+        {
+            auto stackIt = macroStacks_.find(macroName);
+            if (stackIt != macroStacks_.end() && !stackIt->second.empty())
+            {
+                auto saved = std::move(stackIt->second.back());
+                stackIt->second.pop_back();
+                if (saved.has_value())
+                    macros_[macroName] = std::move(*saved);
+                else
+                    macros_.erase(macroName);
+            }
+        }
+    }
+}
+
 void Preprocessor::handleDirective(const std::vector<PPToken> &lineTokens,
-                                   const std::string &currentDir, std::string &logicalFile,
+                                   const std::string &currentDir,
+                                   const std::string &physicalFileKey, std::string &logicalFile,
                                    int &lineDelta, std::vector<CondFrame> &condStack,
                                    std::vector<PPToken> &out)
 {
@@ -1147,7 +1242,7 @@ void Preprocessor::handleDirective(const std::vector<PPToken> &lineTokens,
     }
     else if (dir == "pragma")
     {
-        // Accepted and ignored.
+        handlePragma(lineTokens, physicalFileKey);
     }
     else if (dir == "error")
     {
@@ -1180,7 +1275,7 @@ void Preprocessor::handleDirective(const std::vector<PPToken> &lineTokens,
 
 void Preprocessor::processFileTokens(const std::vector<PPToken> &tokens,
                                      const std::string &currentDir, const std::string &currentFile,
-                                     std::vector<PPToken> &out)
+                                     const std::string &physicalFileKey, std::vector<PPToken> &out)
 {
     std::vector<CondFrame> condStack;
     std::string logicalFile = currentFile;
@@ -1207,7 +1302,8 @@ void Preprocessor::processFileTokens(const std::vector<PPToken> &tokens,
             }
             if (i < n && tokens[i].kind == PPTokenKind::Newline)
                 ++i;
-            handleDirective(dirLine, currentDir, logicalFile, lineDelta, condStack, out);
+            handleDirective(dirLine, currentDir, physicalFileKey, logicalFile, lineDelta, condStack,
+                            out);
 
             // Preserve line count for non-include directives so downstream diagnostics
             // report accurate source line numbers.
@@ -1265,7 +1361,7 @@ std::vector<PPToken> Preprocessor::preprocessToTokens(const std::string &source,
     auto rawTokens = tokenize(source, filename, 1);
     std::vector<PPToken> out;
     out.reserve(rawTokens.size());
-    processFileTokens(rawTokens, dirOfPath(filename), filename, out);
+    processFileTokens(rawTokens, dirOfPath(filename), filename, canonicalFileKey(filename), out);
     return out;
 }
 

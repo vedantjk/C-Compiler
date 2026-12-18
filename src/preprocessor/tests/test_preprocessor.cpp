@@ -243,6 +243,171 @@ void testDirectivesPredefinedAndIncludes()
     fs::remove_all(tmpDir);
 }
 
+void testPragmaOnceAndMacroStack()
+{
+    namespace fs = std::filesystem;
+    const fs::path tmpDir = fs::temp_directory_path() / "cc89_pp_pragma_test";
+    struct TempDirGuard
+    {
+        fs::path dir;
+        ~TempDirGuard()
+        {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    } guard{tmpDir};
+
+    fs::create_directories(tmpDir / "sub");
+
+    {
+        std::ofstream f(tmpDir / "once.h");
+        f << "#pragma once\n"
+             "int once_decl;\n";
+    }
+    {
+        // #line must not prevent #pragma once from tracking the real physical file.
+        std::ofstream f(tmpDir / "once_line.h");
+        f << "#line 99 \"virtual.h\"\n"
+             "#pragma once\n"
+             "int once_line_decl;\n";
+    }
+    {
+        // Mutual include cycle resolved cleanly by #pragma once.
+        std::ofstream fa(tmpDir / "mut_a.h");
+        fa << "#pragma once\n"
+              "#include \"mut_b.h\"\n"
+              "int from_a;\n";
+        std::ofstream fb(tmpDir / "mut_b.h");
+        fb << "#pragma once\n"
+              "#include \"mut_a.h\"\n"
+              "int from_b;\n";
+    }
+    {
+        // #pragma once inside an inactive branch must NOT take effect.
+        std::ofstream f(tmpDir / "cond_once.h");
+        f << "#if 0\n"
+             "#pragma once\n"
+             "#endif\n"
+             "int cond_decl;\n";
+    }
+
+    {
+        // Header that pushes a macro for the includer to pop.
+        std::ofstream f(tmpDir / "push_in_hdr.h");
+        f << "#pragma push_macro(\"CROSS\")\n"
+             "#undef CROSS\n"
+             "#define CROSS 99\n";
+    }
+
+    // Symlink pointing to once.h (best-effort if platform supports symlinks).
+    std::error_code symEc;
+    fs::create_symlink(tmpDir / "once.h", tmpDir / "once_link.h", symEc);
+
+    PPOptions opts;
+    opts.includeDirs.push_back(tmpDir.string());
+
+    // Direct duplicate include + alternate normalized path (`sub/../once.h`) +
+    // angled form (`<once.h>`) + absolute path.
+    const std::string absOnce = (tmpDir / "once.h").string();
+    CC_CHECK(norm(runPP("#include \"once.h\"\n"
+                        "#include \"once.h\"\n"
+                        "#include \"sub/../once.h\"\n"
+                        "#include <once.h>\n"
+                        "#include \"" +
+                            absOnce + "\"\n",
+                        opts)) == "int once_decl;");
+
+    if (!symEc)
+    {
+        CC_CHECK(norm(runPP("#include \"once.h\"\n"
+                            "#include \"once_link.h\"\n",
+                            opts)) == "int once_decl;");
+    }
+
+    // #line before #pragma once still deduplicates the physical header.
+    CC_CHECK(norm(runPP("#include \"once_line.h\"\n"
+                        "#include \"once_line.h\"\n",
+                        opts)) == "int once_line_decl;");
+
+    // Mutual recursion with #pragma once succeeds without hitting include depth limit.
+    CC_CHECK(norm(runPP("#include \"mut_a.h\"\n", opts)) == "int from_b; int from_a;");
+
+    // Inactive #pragma once does not suppress re-inclusion.
+    CC_CHECK(norm(runPP("#include \"cond_once.h\"\n"
+                        "#include \"cond_once.h\"\n",
+                        opts)) == "int cond_decl; int cond_decl;");
+
+    // #pragma push_macro / pop_macro: nested stack, unaffected by macros named
+    // push_macro / pop_macro (matches c-testsuite 00206.c).
+    CC_CHECK(norm(runPP("#define pop_macro foobar1\n"
+                        "#define push_macro foobar2\n"
+                        "#define X 111\n"
+                        "int a = X;\n"
+                        "#pragma push_macro(\"X\")\n"
+                        "#undef X\n"
+                        "#define X 222\n"
+                        "int b = X;\n"
+                        "#pragma push_macro(\"X\")\n"
+                        "#undef X\n"
+                        "#define X 333\n"
+                        "int c = X;\n"
+                        "#pragma pop_macro(\"X\")\n"
+                        "int d = X;\n"
+                        "#pragma pop_macro(\"X\")\n"
+                        "int e = X;\n")) ==
+             "int a = 111; int b = 222; int c = 333; int d = 222; int e = 111;");
+
+    // Function-like macro saved, replaced with object-like, then restored intact.
+    CC_CHECK(norm(runPP("#define FN(a, b) ((a) + (b))\n"
+                        "#pragma push_macro(\"FN\")\n"
+                        "#undef FN\n"
+                        "#define FN 999\n"
+                        "int a = FN;\n"
+                        "#pragma pop_macro(\"FN\")\n"
+                        "int b = FN(3, 4);\n")) == "int a = 999; int b = ((3) + (4));");
+
+    // Stack is shared across #include boundaries (push in header, pop in includer).
+    CC_CHECK(norm(runPP("#define CROSS 1\n"
+                        "#include \"push_in_hdr.h\"\n"
+                        "int a = CROSS;\n"
+                        "#pragma pop_macro(\"CROSS\")\n"
+                        "int b = CROSS;\n",
+                        opts)) == "int a = 99; int b = 1;");
+
+    // Malformed push_macro/pop_macro pragmas are ignored without corrupting state.
+    CC_CHECK(norm(runPP("#define SAFE 5\n"
+                        "#pragma push_macro(SAFE)\n"
+                        "#pragma pop_macro()\n"
+                        "#pragma pop_macro(\"SAFE\")\n"
+                        "int s = SAFE;\n")) == "int s = 5;");
+
+    // Pushing an undefined macro, defining it, then popping restores undefined state.
+    CC_CHECK(norm(runPP("#pragma push_macro(\"UNDEF_M\")\n"
+                        "#define UNDEF_M 42\n"
+                        "int a = UNDEF_M;\n"
+                        "#pragma pop_macro(\"UNDEF_M\")\n"
+                        "#ifdef UNDEF_M\n"
+                        "int bad = 1;\n"
+                        "#else\n"
+                        "int ok = 1;\n"
+                        "#endif\n")) == "int a = 42; int ok = 1;");
+
+    // Popping an empty macro stack is a no-op (must not undefine current macro).
+    CC_CHECK(norm(runPP("#define KEEP 7\n"
+                        "#pragma pop_macro(\"KEEP\")\n"
+                        "int k = KEEP;\n")) == "int k = 7;");
+
+    // push_macro/pop_macro inside inactive #if 0 must be ignored.
+    CC_CHECK(norm(runPP("#define STAY 10\n"
+                        "#pragma push_macro(\"STAY\")\n"
+                        "#undef STAY\n"
+                        "#define STAY 20\n"
+                        "#if 0\n"
+                        "#pragma pop_macro(\"STAY\")\n"
+                        "#endif\n"
+                        "int s = STAY;\n")) == "int s = 20;");
+}
+
 } // namespace
 
 int main()
@@ -253,6 +418,7 @@ int main()
     testStringificationAndTokenPasting();
     testConditionalsAndIfExprEval();
     testDirectivesPredefinedAndIncludes();
+    testPragmaOnceAndMacroStack();
     std::cout << "test_preprocessor: all assertions passed\n";
     return 0;
 }
