@@ -61,6 +61,8 @@ class DiagnosticEngine
     DiagnosticEngine &operator=(const DiagnosticEngine &) = delete;
     void report(DiagLevel level, Location loc, std::string msg);
     bool hasErrors() const;
+    size_t errorCount() const { return errors.size(); }
+    const std::vector<Diagnostic> &getErrors() const { return errors; }
     void print();
 };
 

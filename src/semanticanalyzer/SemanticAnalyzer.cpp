@@ -458,6 +458,8 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl &variable)
             return;
         }
 
+        const size_t errsBeforeInit = diag.errorCount();
+
         // Static-duration variables require a constant initializer.
         if (staticDuration && !isConstantInitializer(variable.initialization.get()))
             error(variable.getLine(), variable.getCol(),
@@ -470,7 +472,9 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl &variable)
         checkInitializer(variable.type, variable.initialization, staticDuration, variable.getLine(),
                          variable.getCol(), unsizedWithInit);
 
-        if (staticDuration && variable.symbol)
+        // Only build a static data image if initializer validation succeeded;
+        // a rejected brace list may be unnormalized or partially moved-from.
+        if (staticDuration && variable.symbol && diag.errorCount() == errsBeforeInit)
         {
             // A definition's image wins over any zero image left by an earlier
             // tentative redeclaration of the same object.

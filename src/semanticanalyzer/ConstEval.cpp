@@ -8,6 +8,8 @@ using namespace cc::diag;
 
 bool SemanticAnalyzer::evalConstDouble(const Expression *e, double &out)
 {
+    if (!e)
+        return false;
     switch (e->getKind())
     {
     case NodeKind::FloatingLiterals:
@@ -72,6 +74,8 @@ bool SemanticAnalyzer::evalConstDouble(const Expression *e, double &out)
 // runtime value (variable reads, calls, non-constant operands).
 bool SemanticAnalyzer::evalConstInt(const Expression *e, long long &out)
 {
+    if (!e)
+        return false;
     switch (e->getKind())
     {
     case NodeKind::IntLiterals:
@@ -300,6 +304,8 @@ bool SemanticAnalyzer::foldStaticObjectAddr(const Expression *e, std::string &la
 // rejected.
 bool SemanticAnalyzer::foldStaticAddr(const Expression *e, std::string &label, long long &offset)
 {
+    if (!e)
+        return false;
     switch (e->getKind())
     {
     case NodeKind::VariableExpr:
@@ -424,6 +430,8 @@ bool SemanticAnalyzer::foldStaticAddr(const Expression *e, std::string &label, l
 // brace lists qualify; anything with a runtime value does not.
 bool SemanticAnalyzer::isConstantInitializer(const Expression *e)
 {
+    if (!e)
+        return false;
     long long tmp;
     double tmp_d;
     if (evalConstInt(e, tmp))

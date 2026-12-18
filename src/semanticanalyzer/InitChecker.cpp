@@ -307,25 +307,30 @@ void SemanticAnalyzer::checkInitializer(const std::shared_ptr<Type> &targetType,
 void SemanticAnalyzer::buildStaticInits(const std::shared_ptr<Type> &targetType,
                                         const Expression *init, std::vector<StaticInit> &out)
 {
+    if (!init)
+        return;
     if (const auto *initList = dyn_cast<InitExpr>(init))
     {
         if (const auto arr = dyn_pointer_cast<ArrayType>(targetType))
         {
             const auto elem = arr->getInner();
-            for (const auto &element : initList->elements)
-                buildStaticInits(elem, element.get(), out);
+            const size_t count = std::min(initList->elements.size(), arr->getSize());
+            for (size_t i = 0; i < count; ++i)
+                buildStaticInits(elem, initList->elements[i].get(), out);
             const long long pad =
-                static_cast<long long>(arr->getSize() - initList->elements.size()) *
-                sizeOfType(elem);
+                static_cast<long long>(arr->getSize() - count) * sizeOfType(elem);
             if (pad > 0)
                 out.push_back(StaticInit::zero(pad));
             return;
         }
         const auto layout = structLayoutOf(targetType);
+        if (!layout)
+            return;
         // Walk members in offset order, emitting zero padding for the gaps
         // between members and for any uninitialized trailing members.
         long long cur = 0;
-        for (size_t i = 0; i < initList->elements.size(); ++i)
+        const size_t count = std::min(initList->elements.size(), layout->members.size());
+        for (size_t i = 0; i < count; ++i)
         {
             const auto &m = layout->members[i];
             if (m.offset > cur)
