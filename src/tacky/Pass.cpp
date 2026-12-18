@@ -4,7 +4,9 @@
 #include "ast/TopLevelNodes/TackyFunction.h"
 #include "instructions/instructions.h"
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -219,15 +221,36 @@ TackyVal evalBinary(BinaryOp op, const TackyVal &lhs, const TackyVal &rhs, Const
     return lhs; // unreachable for well-formed TACKY
 }
 
-// True when both operands are integer constants and the op is an integer divide
-// or remainder by zero — folding that would trap at compile time on a path that
-// might be unreachable, so it is left in place.
-bool isIntDivByZero(const TackyBinary *b)
+// True when folding an integer divide/remainder would trap or invoke host UB:
+// division by zero, or signed MIN / -1 (and MIN % -1). Left in place so dead
+// paths never trap at compile time.
+bool isUnsafeIntDiv(const TackyBinary *b)
 {
     if (b->op != BinaryOp::Divide && b->op != BinaryOp::Remainder)
         return false;
-    const auto *d = std::get_if<TackyConstant>(&b->src2);
-    return d && normalize(d->value, d->type) == 0;
+    const auto *lhs = std::get_if<TackyConstant>(&b->src1);
+    const auto *rhs = std::get_if<TackyConstant>(&b->src2);
+    if (!rhs)
+        return false;
+    const unsigned long long u2 = normalize(rhs->value, rhs->type);
+    if (u2 == 0)
+        return true;
+    if (lhs && !isUnsignedCt(lhs->type))
+    {
+        const long long s1 = static_cast<long long>(normalize(lhs->value, lhs->type));
+        const long long s2 = static_cast<long long>(u2);
+        if (s2 == -1)
+        {
+            const long long minVal = (lhs->type == ConstantType::INT)
+                                         ? static_cast<long long>(std::numeric_limits<int>::min())
+                                     : (lhs->type == ConstantType::SCHAR)
+                                         ? static_cast<long long>(std::numeric_limits<signed char>::min())
+                                         : std::numeric_limits<long long>::min();
+            if (s1 == minVal)
+                return true;
+        }
+    }
+    return false;
 }
 
 // If `cond` is a compile-time constant, return whether it is zero — which decides
@@ -245,7 +268,11 @@ std::optional<bool> constIsZero(const TackyVal &cond)
 // destination value's type. Integer<->integer conversions just re-key the source
 // bits to the destination width; the int<->double ones go through the host's
 // conversion, which matches the target SSE conversion for in-range values.
-TackyVal evalConvert(TackyKind kind, const TackyVal &src, ConstantType dstType)
+// Fold a conversion instruction over a constant operand. Returns nullopt when
+// a float-to-integer conversion is non-finite or outside the target integer's
+// representable range (leaving dead out-of-range casts for UCE instead of
+// triggering host UB during constant folding).
+std::optional<TackyVal> evalConvert(TackyKind kind, const TackyVal &src, ConstantType dstType)
 {
     switch (kind)
     {
@@ -273,14 +300,42 @@ TackyVal evalConvert(TackyKind kind, const TackyVal &src, ConstantType dstType)
     case TackyKind::DoubleToInt:
     {
         const double d = std::get<TackyFloatingConstant>(src).value;
+        if (!std::isfinite(d))
+            return std::nullopt;
+        // Truncate toward zero before range-checking against the target signed type.
+        const double t = std::trunc(d);
+        double lo = -9223372036854775808.0; // -2^63 (exact in IEEE double)
+        double hi = 9223372036854775808.0;  // +2^63 (strict upper bound)
+        if (dstType == ConstantType::INT)
+        {
+            lo = -2147483648.0;
+            hi = 2147483648.0;
+        }
+        else if (dstType == ConstantType::SCHAR)
+        {
+            lo = -128.0;
+            hi = 128.0;
+        }
+        if (t < lo || t >= hi)
+            return std::nullopt;
         return TackyConstant(
-            normalize(static_cast<unsigned long long>(static_cast<long long>(d)), dstType),
+            normalize(static_cast<unsigned long long>(static_cast<long long>(t)), dstType),
             dstType);
     }
     case TackyKind::DoubleToUInt:
     {
         const double d = std::get<TackyFloatingConstant>(src).value;
-        return TackyConstant(normalize(static_cast<unsigned long long>(d), dstType), dstType);
+        if (!std::isfinite(d))
+            return std::nullopt;
+        const double t = std::trunc(d);
+        double hi = 18446744073709551616.0; // 2^64 (exact in IEEE double)
+        if (dstType == ConstantType::UINT)
+            hi = 4294967296.0; // 2^32
+        else if (dstType == ConstantType::UCHAR)
+            hi = 256.0; // 2^8
+        if (t < 0.0 || t >= hi)
+            return std::nullopt;
+        return TackyConstant(normalize(static_cast<unsigned long long>(t), dstType), dstType);
     }
     default:
         return src; // not a conversion (unreachable)
@@ -344,7 +399,7 @@ void foldConstants(std::vector<std::unique_ptr<TackyInstruction>> &instructions,
                                  std::holds_alternative<TackyConstant>(b->src2);
             const bool bothFloat = std::holds_alternative<TackyFloatingConstant>(b->src1) &&
                                    std::holds_alternative<TackyFloatingConstant>(b->src2);
-            if ((bothInt || bothFloat) && !isIntDivByZero(b))
+            if ((bothInt || bothFloat) && !isUnsafeIntDiv(b))
             {
                 TackyVal folded = evalBinary(b->op, b->src1, b->src2, typeOf(b->dst));
                 result.push_back(std::make_unique<TackyCopy>(b->line, b->column, folded, b->dst));
@@ -380,12 +435,14 @@ void foldConstants(std::vector<std::unique_ptr<TackyInstruction>> &instructions,
         {
             if (!std::holds_alternative<TackyVar>(*conv->src))
             {
-                TackyVal folded =
-                    evalConvert(instruction->getKind(), *conv->src, typeOf(*conv->dst));
-                result.push_back(std::make_unique<TackyCopy>(instruction->line, instruction->column,
-                                                             folded, *conv->dst));
-                changed = true;
-                continue;
+                if (auto folded =
+                        evalConvert(instruction->getKind(), *conv->src, typeOf(*conv->dst)))
+                {
+                    result.push_back(std::make_unique<TackyCopy>(
+                        instruction->line, instruction->column, *folded, *conv->dst));
+                    changed = true;
+                    continue;
+                }
             }
         }
 
