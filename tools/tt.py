@@ -74,6 +74,8 @@ def classify(path: Path) -> str | None:
         return "invalid"
     if "validate_invalid" in parts:
         return "validate_invalid"
+    if "c89_core" in parts:
+        return "validate_invalid" if path.name.startswith("invalid_") else "valid"
     return None
 
 
@@ -389,13 +391,18 @@ def _exec_pair(f, sib, cc89, art, timeout, opt):
 
 
 def _compare(our: Path, ref: Path, timeout: float):
-    # Suppress the test program's own stdout so it doesn't pollute the report.
-    oe, oto = run_proc([str(our)], timeout, stdout=subprocess.DEVNULL)
-    re_, rto = run_proc([str(ref)], timeout, stdout=subprocess.DEVNULL)
-    if oto or rto:
-        return False, "TIMEOUT running program"
-    if oe != re_:
-        return False, f"exit mismatch: cc89={oe} gcc={re_}"
+    try:
+        op = subprocess.run([str(our)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "TIMEOUT running cc89 program"
+    try:
+        rp = subprocess.run([str(ref)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "TIMEOUT running reference program"
+    if op.returncode != rp.returncode:
+        return False, f"exit mismatch: cc89={op.returncode} ref={rp.returncode}"
+    if op.stdout != rp.stdout:
+        return False, f"stdout mismatch: cc89={op.stdout[:80]!r} ref={rp.stdout[:80]!r}"
     return True, ""
 
 
@@ -587,17 +594,34 @@ def cmd_stage(args) -> int:
         if act == "execute":
             ok, reason = execute(f, cc89, art, args.timeout, opt)
         else:
-            rc, to = run_proc(
-                [str(cc89), f"--{stage}", str(f)],
-                args.timeout,
-                stdout=subprocess.DEVNULL,
-            )
+            stage_flags = opt if stage in ("tacky", "codegen") else []
+            try:
+                proc = subprocess.run(
+                    [str(cc89), f"--{stage}", *stage_flags, str(f)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=args.timeout,
+                )
+                rc, to, err = proc.returncode, False, proc.stderr or ""
+            except subprocess.TimeoutExpired:
+                rc, to, err = None, True, ""
+
+            sanitizer_hit = ("AddressSanitizer" in err) or ("UndefinedBehaviorSanitizer" in err)
             if to:
                 ok, reason = False, "TIMEOUT"
+            elif sanitizer_hit:
+                first = next((l for l in err.splitlines() if "Sanitizer" in l or "runtime error:" in l), "")
+                ok, reason = False, f"SANITIZER ERROR: {first[:100]}"
             elif act == "expect0":
                 ok, reason = (rc == 0), f"exit {rc}, expected 0"
-            else:  # expectnz
-                ok, reason = (rc != 0), f"exit {rc}, expected non-zero"
+            else:  # expectnz: require clean diagnostic exit 1, never a crash/signal
+                if rc is not None and rc < 0:
+                    ok, reason = False, f"CRASHED with signal {-rc} (expected clean exit 1)"
+                elif rc != 1:
+                    ok, reason = False, f"exit {rc}, expected clean diagnostic exit 1"
+                else:
+                    ok, reason = True, ""
 
         if ok:
             npass += 1

@@ -98,15 +98,19 @@ def first_diagnostic(text: str) -> str:
     return "(no diagnostic)"
 
 
-def run_one(cc89: Path, test: Path, exe: Path, timeout: int) -> tuple[str, str]:
+def run_one(cc89: Path, test: Path, exe: Path, timeout: int, opt: list[str]) -> tuple[str, str]:
     """Compile, run, diff. Returns (category, detail); 'pass' means passed."""
     try:
         comp = subprocess.run(
-            [str(cc89), str(test), "-o", str(exe)],
+            [str(cc89), *opt, str(test), "-o", str(exe)],
             capture_output=True, text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         return "timeout", "compile"
+    if comp.returncode < 0:
+        return "compiler-crash", f"signal={-comp.returncode}"
+    if "AddressSanitizer" in comp.stderr or "UndefinedBehaviorSanitizer" in comp.stderr:
+        return "sanitizer-error", first_diagnostic(comp.stderr)
     if comp.returncode != 0 or not exe.exists():
         return "compile-error", first_diagnostic(comp.stderr + comp.stdout)
 
@@ -129,19 +133,22 @@ def run_one(cc89: Path, test: Path, exe: Path, timeout: int) -> tuple[str, str]:
 # --------------------------------------------------------------------------- #
 # sweep + report
 # --------------------------------------------------------------------------- #
-def sweep(cc89: Path, tests: list[Path], timeout: int, verbose: bool):
+def sweep(cc89: Path, tests: list[Path], timeout: int, verbose: bool, opt: list[str]):
     counts: Counter[str] = Counter()
+    passed: list[str] = []
     failures: list[tuple[str, str, str]] = []  # (test, category, detail)
     with tempfile.TemporaryDirectory(prefix="cc89-ctest-") as tmp:
         for test in tests:
-            category, detail = run_one(cc89, test, Path(tmp) / test.stem, timeout)
+            category, detail = run_one(cc89, test, Path(tmp) / test.stem, timeout, opt)
             counts[category] += 1
-            if category != "pass":
+            if category == "pass":
+                passed.append(test.name)
+            else:
                 failures.append((test.name, category, detail))
             if verbose:
                 tail = f"  [{category}] {detail}".rstrip() if category != "pass" else ""
                 print(f"{'PASS' if category == 'pass' else 'FAIL'} {test.name}{tail}")
-    return counts, failures
+    return counts, passed, failures
 
 
 def report(counts: Counter, failures: list[tuple[str, str, str]], total: int) -> None:
@@ -170,6 +177,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--tags")
     ap.add_argument("--min-pass", type=int)
+    ap.add_argument("--opt", default="", help="extra flags passed to cc89 (e.g. -O2)")
+    ap.add_argument("--manifest", help="fail if any test listed in this file regresses")
+    ap.add_argument("--write-manifest", help="write sorted list of passing tests to this file")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--timeout", type=int, default=10)
     ap.add_argument("--no-build", action="store_true")
@@ -180,6 +190,7 @@ def main() -> int:
 
     ensure_suite()
     cc89 = ensure_built(args)
+    opt = (args.opt or "").split()
 
     tests = [t for t in sorted(SINGLE_EXEC.glob("*.c"))
              if tag_filter_ok(tags_of(t), args.tags)]
@@ -187,8 +198,30 @@ def main() -> int:
         print("ctest: no tests match the tag filter", file=sys.stderr)
         return 2
 
-    counts, failures = sweep(cc89, tests, args.timeout, args.verbose)
+    counts, passed, failures = sweep(cc89, tests, args.timeout, args.verbose, opt)
     report(counts, failures, len(tests))
+
+    if args.write_manifest:
+        Path(args.write_manifest).write_text("\n".join(sorted(passed)) + "\n")
+        print(f"\nctest: wrote {len(passed)} passing tests to {args.write_manifest}")
+
+    if counts["compiler-crash"] or counts["sanitizer-error"]:
+        print("\nctest: FAIL: compiler crashed or triggered sanitizer error")
+        return 1
+
+    if args.manifest:
+        expected = {
+            ln.strip()
+            for ln in Path(args.manifest).read_text().splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        }
+        regressed = sorted(expected - set(passed))
+        if regressed:
+            print(f"\nctest: MANIFEST REGRESSION ({len(regressed)} tests broke):")
+            for name in regressed:
+                print(f"  {name}")
+            return 1
+        print(f"\nctest: manifest ok (all {len(expected)} pinned tests passed)")
 
     if args.min_pass is not None:
         if counts["pass"] < args.min_pass:
