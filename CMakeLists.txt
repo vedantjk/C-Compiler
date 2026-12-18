@@ -109,11 +109,33 @@ add_executable(test_type_context
 )
 target_link_libraries(test_type_context PRIVATE cc89_codegen)
 
+# Compiler pass unit tests (Issue #22).
+add_executable(test_cfg
+    src/cfg/tests/test_cfg.cpp
+)
+target_link_libraries(test_cfg PRIVATE cc89_support)
+
+add_executable(test_sema
+    src/semanticanalyzer/tests/test_sema.cpp
+)
+target_link_libraries(test_sema PRIVATE cc89_frontend)
+
+add_executable(test_tacky_passes
+    src/tacky/tests/test_tacky_passes.cpp
+)
+target_link_libraries(test_tacky_passes PRIVATE cc89_tacky)
+
+add_executable(test_regalloc
+    src/registerallocator/tests/test_regalloc.cpp
+)
+target_link_libraries(test_regalloc PRIVATE cc89_codegen)
+
 # Apply the sanitizer flags to every build target.
 if(CC89_SANITIZER_FLAGS)
     foreach(tgt IN ITEMS
             cc89_support cc89_lexer cc89_frontend cc89_tacky cc89_codegen cc89_driver
-            cc89 test_lexer test_driver test_type_context)
+            cc89 test_lexer test_driver test_type_context
+            test_cfg test_sema test_tacky_passes test_regalloc)
         target_compile_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
         target_link_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
     endforeach()
@@ -132,6 +154,10 @@ if(BUILD_TESTING)
     add_test(NAME test_lexer COMMAND $<TARGET_FILE:test_lexer>)
     add_test(NAME test_driver COMMAND $<TARGET_FILE:test_driver>)
     add_test(NAME test_type_context COMMAND $<TARGET_FILE:test_type_context>)
+    add_test(NAME test_cfg COMMAND $<TARGET_FILE:test_cfg>)
+    add_test(NAME test_sema COMMAND $<TARGET_FILE:test_sema>)
+    add_test(NAME test_tacky_passes COMMAND $<TARGET_FILE:test_tacky_passes>)
+    add_test(NAME test_regalloc COMMAND $<TARGET_FILE:test_regalloc>)
 
     # Driver CLI smoke tests (Issue #2). All cross-platform: -S never invokes
     # gcc, and the failure cases exit before any host tooling is touched.

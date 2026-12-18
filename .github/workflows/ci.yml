@@ -42,6 +42,10 @@ jobs:
           valgrind --leak-check=full --error-exitcode=1 ./build/test_lexer
           valgrind --leak-check=full --error-exitcode=1 ./build/test_driver
           valgrind --leak-check=full --error-exitcode=1 ./build/test_type_context
+          valgrind --leak-check=full --error-exitcode=1 ./build/test_cfg
+          valgrind --leak-check=full --error-exitcode=1 ./build/test_sema
+          valgrind --leak-check=full --error-exitcode=1 ./build/test_tacky_passes
+          valgrind --leak-check=full --error-exitcode=1 ./build/test_regalloc
 
       # End-to-end driver CLI check: -S writes assembly, -c assembles it with
       # gcc into an object file (x86-64 host tooling, so Linux-only here).
