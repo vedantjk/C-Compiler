@@ -33,42 +33,87 @@ if(CC_SANITIZE_ASAN OR CC_SANITIZE_UBSAN)
     endif()
 endif()
 
-# All compiler sources: every .cpp under src/, excluding test files (which
-# carry their own main()). CONFIGURE_DEPENDS re-scans for added/removed files
-# on each build, so this never needs hand-editing again -- e.g. the driver's
-# src/driver/DriverOptions.cpp is picked up automatically.
-file(GLOB_RECURSE CC89_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
-list(FILTER CC89_SOURCES EXCLUDE REGEX "/tests/")
+# --------------------------------------------------------------------------- #
+# Modular compiler libraries
+#
+# Each compiler subsystem builds as its own static library so incremental
+# edits recompile only the touched translation unit, builds parallelize across
+# cores, and unit tests can link just the layer they exercise.
+# --------------------------------------------------------------------------- #
 
-add_executable(cc89 ${CC89_SOURCES})
+add_library(cc89_support STATIC
+    src/utils/diagnostic.cpp
+)
+target_include_directories(cc89_support PUBLIC ${CMAKE_SOURCE_DIR}/src)
 
-target_include_directories(cc89 PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_library(cc89_lexer STATIC
+    src/lexer/lexer.cpp
+)
+target_link_libraries(cc89_lexer PUBLIC cc89_support)
+
+add_library(cc89_frontend STATIC
+    src/parser/parser.cpp
+    src/semanticanalyzer/SemanticAnalyzer.cpp
+    src/semanticanalyzer/TypeChecker.cpp
+    src/semanticanalyzer/ConstEval.cpp
+    src/semanticanalyzer/InitChecker.cpp
+)
+target_link_libraries(cc89_frontend PUBLIC cc89_lexer)
+
+add_library(cc89_tacky STATIC
+    src/tacky/tacky.cpp
+    src/tacky/Pass.cpp
+)
+target_link_libraries(cc89_tacky PUBLIC cc89_support)
+
+add_library(cc89_codegen STATIC
+    src/codegen/ABI.cpp
+    src/codegen/AsmWriter.cpp
+    src/codegen/codegen.cpp
+    src/registerallocator/registerAllocator.cpp
+)
+target_link_libraries(cc89_codegen PUBLIC cc89_support)
+
+add_library(cc89_driver STATIC
+    src/driver/DriverOptions.cpp
+)
+target_include_directories(cc89_driver PUBLIC ${CMAKE_SOURCE_DIR}/src)
+
+add_executable(cc89
+    src/main.cpp
+)
+target_link_libraries(cc89 PRIVATE
+    cc89_driver
+    cc89_frontend
+    cc89_tacky
+    cc89_codegen
+)
 
 # Tests
 add_executable(test_lexer
     src/lexer/tests/test_lexer.cpp
-    src/lexer/lexer.cpp
-    src/utils/diagnostic.cpp
 )
 target_include_directories(test_lexer PRIVATE ${CMAKE_SOURCE_DIR}/src/lexer)
+target_link_libraries(test_lexer PRIVATE cc89_lexer)
 
-# Driver CLI tests: only DriverOptions.cpp is needed, so the option parser
-# stays decoupled from the rest of the compiler (no TACKY/codegen headers).
+# Driver CLI tests: only cc89_driver is needed, keeping option parsing
+# decoupled from the rest of the compiler.
 add_executable(test_driver
     src/driver/tests/test_driver.cpp
-    src/driver/DriverOptions.cpp
 )
-target_include_directories(test_driver PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_driver PRIVATE cc89_driver)
 
 # TypeContext / ABI isolation tests (Issue #17).
 add_executable(test_type_context
     src/types/tests/test_type_context.cpp
 )
-target_include_directories(test_type_context PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_type_context PRIVATE cc89_codegen)
 
 # Apply the sanitizer flags to every build target.
 if(CC89_SANITIZER_FLAGS)
-    foreach(tgt IN ITEMS cc89 test_lexer test_driver test_type_context)
+    foreach(tgt IN ITEMS
+            cc89_support cc89_lexer cc89_frontend cc89_tacky cc89_codegen cc89_driver
+            cc89 test_lexer test_driver test_type_context)
         target_compile_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
         target_link_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
     endforeach()
