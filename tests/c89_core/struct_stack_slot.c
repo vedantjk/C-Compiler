@@ -62,3 +62,13 @@ int f4(void)
     if (r.d != 'b') return 1;
     return s[0] + p.i;
 }
+
+int main(void)
+{
+    if (f1char() != 0) return 1;
+    if (f1int() != 0) return 2;
+    if (f2(5, 6L) != 21) return 3;
+    if (f3() != 'h') return 4;
+    if (f4() != 'x' + 1) return 5;
+    return 0;
+}

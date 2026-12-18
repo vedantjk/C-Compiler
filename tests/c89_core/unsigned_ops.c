@@ -20,7 +20,7 @@ unsigned int cmpu_max(unsigned int x, unsigned int y) { return x > y ? x : y; }
 int main(void)
 {
     return (int)shru_imm(8u) + (int)shru_var(8u, 2) + (int)shrul_imm(8ul)
-           + (int)shrul_var(8ul, 2L) + (int)shru_char(8u, 'a')
+           + (int)shrul_var(8ul, 2L) + (int)shru_char(8u, (char)1)
            + (int)shru_longcount(8u, 2L) + divu(7, 2) + (int)modu(7u, 2u)
            + (int)divuu(7u, 2u) + cmpu_lt(1u, 2u) + cmpu_ge(2u, 1u)
            + (int)cmpu_max(3u, 1u);

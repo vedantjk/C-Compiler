@@ -33,6 +33,14 @@ def main() -> int:
         if unwanted in asm:
             print(f"FAIL: unexpected '{unwanted}' (arithmetic shift) for unsigned ops")
             failed = True
+    # Issue #24: movl must never pair with a 64-bit register name (%rax/%rsi/...).
+    for line in asm.splitlines():
+        s = line.strip()
+        if s.startswith("movl"):
+            for r64 in ("%rax", "%rbx", "%rcx", "%rdx", "%rsi", "%rdi"):
+                if r64 in s:
+                    print(f"FAIL: illegal 64-bit register '{r64}' in movl: {s}")
+                    failed = True
     if failed:
         return 1
     print("PASS: unsigned shifts use shrl/shrq and division uses divl")

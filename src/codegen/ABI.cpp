@@ -336,7 +336,11 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
                      !isImmediate(*m->src))
             {
                 // Non-immediate shift counts travel in %cl: move the count
-                // there first (a 4-byte move into %ecx, whatever its width).
+                // there first via a 32-bit move into %ecx. If regalloc gave a
+                // Register source 8-byte width (for a QUADWORD shift), narrow
+                // it to 4 bytes so `movl` never mixes a 64-bit register name.
+                if (auto *r = dyn_cast<Register>(m->src.get()))
+                    r->bytes = 4;
                 m->preStackFixInstruction =
                     std::make_unique<MoveInstruction>(std::move(m->src), reg(RegisterName::CX, 4));
                 m->src = reg(RegisterName::CX, 1);
