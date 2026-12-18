@@ -29,7 +29,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
       - name: Configure (ASan + UBSan)
-        run: cmake -S . -B build-san -DCC_SANITIZE_ASAN=ON -DCC_SANITIZE_UBSAN=ON
+        run: cmake -S . -B build-san -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCC_SANITIZE_ASAN=ON -DCC_SANITIZE_UBSAN=ON
 
       - name: Build (ASan + UBSan)
         run: cmake --build build-san -j
@@ -62,10 +62,10 @@ jobs:
           fi
 
       - name: Parser suite (ASan + UBSan)
-        run: python3 tools/tt.py parse --no-build --cc89 build-san/cc89
+        run: python3 tools/tt.py parse --no-build --timeout 15 --cc89 build-san/cc89
 
       - name: Codegen suite (ASan + UBSan)
-        run: python3 tools/tt.py codegen --no-build --cc89 build-san/cc89
+        run: python3 tools/tt.py codegen --no-build --timeout 15 --cc89 build-san/cc89
 
       - name: Codegen execution suite (-O0 vs gcc)
         run: python3 tools/tt.py run --no-build --cc89 build/cc89
@@ -102,7 +102,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure
 
       - name: Configure (ASan + UBSan)
-        run: cmake -S . -B build-san -DCC_SANITIZE_ASAN=ON -DCC_SANITIZE_UBSAN=ON
+        run: cmake -S . -B build-san -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCC_SANITIZE_ASAN=ON -DCC_SANITIZE_UBSAN=ON
 
       - name: Build (ASan + UBSan)
         run: cmake --build build-san -j
@@ -111,13 +111,13 @@ jobs:
         run: ctest --test-dir build-san --output-on-failure
 
       - name: Parser suite (ASan + UBSan)
-        run: python3 tools/tt.py parse --no-build --cc89 build-san/cc89
+        run: python3 tools/tt.py parse --no-build --timeout 15 --cc89 build-san/cc89
 
       # Frontend + codegen only: this runner does not execute gcc-built x86-64
       # binaries on the ARM64 host, but `codegen` still validates every test
       # under both -O0 and -O2 with ASan + UBSan active.
       - name: Codegen suite -O0 (ASan + UBSan)
-        run: python3 tools/tt.py codegen --no-build --cc89 build-san/cc89
+        run: python3 tools/tt.py codegen --no-build --timeout 15 --cc89 build-san/cc89
 
       - name: Codegen suite -O2 (ASan + UBSan)
-        run: python3 tools/tt.py codegen --no-build --cc89 build-san/cc89 --opt=-O2
+        run: python3 tools/tt.py codegen --no-build --timeout 15 --cc89 build-san/cc89 --opt=-O2
