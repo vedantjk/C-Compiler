@@ -19,6 +19,7 @@ namespace cc::driver
 // EmitAsm / CompileObject / LinkExecutable drive gcc to produce real outputs.
 enum class DriverStage
 {
+    Preprocess,    // -E: preprocess only; print preprocessed C to stdout (or -o)
     Lex,           // --lex: lex only; print tokens
     Parse,         // --parse: lex + parse
     Validate,      // --validate: lex + parse + semantic analysis
@@ -69,6 +70,7 @@ struct DriverOptions
     std::string outputPath;               // -o argument; "" means derive from inputPath
     std::vector<std::string> includeDirs; // -I directories, in order
     std::vector<MacroDefine> defines;     // -D macros, in order
+    std::vector<std::string> undefines;   // -U macro undefinitions, in order
     std::vector<std::string> linkFlags;   // -L/-l entries, already in gcc form ("-Lfoo")
 };
 

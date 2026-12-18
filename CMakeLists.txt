@@ -46,6 +46,13 @@ add_library(cc89_support STATIC
 )
 target_include_directories(cc89_support PUBLIC ${CMAKE_SOURCE_DIR}/src)
 
+add_library(cc89_preprocessor STATIC
+    src/preprocessor/Preprocessor.cpp
+    src/preprocessor/MacroExpander.cpp
+    src/preprocessor/ExprEval.cpp
+)
+target_link_libraries(cc89_preprocessor PUBLIC cc89_support)
+
 add_library(cc89_lexer STATIC
     src/lexer/lexer.cpp
 )
@@ -84,6 +91,7 @@ add_executable(cc89
 )
 target_link_libraries(cc89 PRIVATE
     cc89_driver
+    cc89_preprocessor
     cc89_frontend
     cc89_tacky
     cc89_codegen
@@ -130,12 +138,17 @@ add_executable(test_regalloc
 )
 target_link_libraries(test_regalloc PRIVATE cc89_codegen)
 
+add_executable(test_preprocessor
+    src/preprocessor/tests/test_preprocessor.cpp
+)
+target_link_libraries(test_preprocessor PRIVATE cc89_preprocessor)
+
 # Apply the sanitizer flags to every build target.
 if(CC89_SANITIZER_FLAGS)
     foreach(tgt IN ITEMS
-            cc89_support cc89_lexer cc89_frontend cc89_tacky cc89_codegen cc89_driver
+            cc89_support cc89_preprocessor cc89_lexer cc89_frontend cc89_tacky cc89_codegen cc89_driver
             cc89 test_lexer test_driver test_type_context
-            test_cfg test_sema test_tacky_passes test_regalloc)
+            test_cfg test_sema test_tacky_passes test_regalloc test_preprocessor)
         target_compile_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
         target_link_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
     endforeach()
@@ -158,9 +171,14 @@ if(BUILD_TESTING)
     add_test(NAME test_sema COMMAND $<TARGET_FILE:test_sema>)
     add_test(NAME test_tacky_passes COMMAND $<TARGET_FILE:test_tacky_passes>)
     add_test(NAME test_regalloc COMMAND $<TARGET_FILE:test_regalloc>)
+    add_test(NAME test_preprocessor COMMAND $<TARGET_FILE:test_preprocessor>)
 
-    # Driver CLI smoke tests (Issue #2). All cross-platform: -S never invokes
+    # Driver CLI smoke tests (Issue #2, #5). All cross-platform: -E/-S never invoke
     # gcc, and the failure cases exit before any host tooling is touched.
+    add_test(NAME cc89_cli_preprocess
+        COMMAND cc89 -E -DFOO=42 -UBAR
+                -o ${CMAKE_CURRENT_BINARY_DIR}/cli_torture.i
+                ${CMAKE_CURRENT_SOURCE_DIR}/tests/preprocessor/torture.c)
     add_test(NAME cc89_cli_emit_asm
         COMMAND cc89 -S -O2 -std=c23
                 -o ${CMAKE_CURRENT_BINARY_DIR}/cli_simple1.s
@@ -268,6 +286,11 @@ if(BUILD_TESTING)
         add_test(NAME c89_core_struct_stack_asm
             COMMAND ${Python3_EXECUTABLE}
                     ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/check_struct_stack_asm.py
+                    $<TARGET_FILE:cc89>)
+        # Issue #5: differential preprocessor check against host gcc/clang -E -P.
+        add_test(NAME pp_diff_torture
+            COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/preprocessor/diff_pp.py
                     $<TARGET_FILE:cc89>)
     endif()
 endif()

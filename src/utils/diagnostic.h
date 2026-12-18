@@ -10,6 +10,7 @@ inline constexpr int TAB_WIDTH = 4;
 
 enum class DiagLevel
 {
+    PREPROCESSOR,
     LEXER,
     PARSER,
     SEMANTIC
@@ -19,6 +20,8 @@ inline const char *to_string(DiagLevel level)
 {
     switch (level)
     {
+    case DiagLevel::PREPROCESSOR:
+        return "Preprocessor";
     case DiagLevel::LEXER:
         return "Lexer";
     case DiagLevel::PARSER:

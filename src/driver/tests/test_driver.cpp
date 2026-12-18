@@ -434,6 +434,7 @@ static void test_usage()
     const std::string usage = driverUsage();
     CHECK(!usage.empty());
     CHECK(usage.find("cc89") != std::string::npos);
+    CHECK(usage.find("-E") != std::string::npos);
     CHECK(usage.find("-S") != std::string::npos);
     CHECK(usage.find("-c") != std::string::npos);
     CHECK(usage.find("-O0") != std::string::npos);
@@ -441,9 +442,29 @@ static void test_usage()
     CHECK(usage.find("--target") != std::string::npos);
     CHECK(usage.find("-I") != std::string::npos);
     CHECK(usage.find("-D") != std::string::npos);
+    CHECK(usage.find("-U") != std::string::npos);
     CHECK(usage.find("-L") != std::string::npos);
     CHECK(usage.find("-l") != std::string::npos);
     CHECK(usage.find("-o") != std::string::npos);
+}
+
+static void test_preprocess_and_undef_options()
+{
+    {
+        const auto r = parseDriverArgs({"-E", "-DFOO=1", "-UBAR", "-U", "BAZ", "a.c"});
+        CHECK(r.ok());
+        CHECK(r.options.stage == DriverStage::Preprocess);
+        CHECK(r.options.defines.size() == 1);
+        CHECK(r.options.defines[0].name == "FOO");
+        CHECK(r.options.defines[0].value == "1");
+        CHECK(r.options.undefines.size() == 2);
+        CHECK(r.options.undefines[0] == "BAR");
+        CHECK(r.options.undefines[1] == "BAZ");
+    }
+    {
+        const auto r = parseDriverArgs({"-U"});
+        CHECK(!r.ok());
+    }
 }
 
 // ============================================================
@@ -467,6 +488,7 @@ int main()
     test_unique_temp_paths();
     test_shell_quote();
     test_usage();
+    test_preprocess_and_undef_options();
 
     std::cerr << "\n=====================" << std::endl;
     std::cerr << "Checks: " << (g_checks - g_failures) << "/" << g_checks << " passed\n";

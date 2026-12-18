@@ -11,12 +11,11 @@
 #include <process.h>
 #else
 #include <unistd.h>
+#endif
 
 namespace cc::driver
 {
 using namespace cc::tacky;
-
-#endif
 
 namespace
 {
@@ -127,6 +126,11 @@ DriverParseResult parseDriverArgs(const std::vector<std::string> &args)
         }
 
         // Standard driver stages.
+        if (a == "-E")
+        {
+            opts.stage = DriverStage::Preprocess;
+            continue;
+        }
         if (a == "-S")
         {
             opts.stage = DriverStage::EmitAsm;
@@ -283,6 +287,32 @@ DriverParseResult parseDriverArgs(const std::vector<std::string> &args)
             continue;
         }
 
+        // -U <name> and -U<name>.
+        if (a == "-U" || (a.size() > 2 && a.compare(0, 2, "-U") == 0))
+        {
+            std::string name;
+            if (a == "-U")
+            {
+                if (i + 1 >= args.size())
+                {
+                    result.error = "-U requires an argument";
+                    return result;
+                }
+                name = args[++i];
+            }
+            else
+            {
+                name = a.substr(2);
+            }
+            if (name.empty())
+            {
+                result.error = "empty macro name in -U option";
+                return result;
+            }
+            opts.undefines.push_back(std::move(name));
+            continue;
+        }
+
         // -L <dir> / -L<dir> and -l <lib> / -l<lib>: stored in gcc form.
         if (a == "-L" || (a.size() > 2 && a.compare(0, 2, "-L") == 0))
         {
@@ -417,6 +447,7 @@ std::string driverUsage()
     return R"(Usage: cc89 [options] <input.c>
 
 Stages:
+  -E                  Preprocess only; emit preprocessed C to stdout (or -o)
   -S                  Compile to assembly and stop (write to .s; -o - for stdout)
   -c                  Compile and assemble to an object file, do not link
   --compile           Full pipeline: assemble + link with gcc into an executable (default)
@@ -443,8 +474,9 @@ Optimization:
 
 Input / output / linking:
   -o <path>           Write output to <path> ('-' means stdout with -S)
-  -I <dir>            Add <dir> to the search path for #include "..." (repeatable)
-  -D <name>[=<value>] Define a macro (parsed and stored; not yet acted on)
+  -I <dir>            Add <dir> to the search path for #include (repeatable)
+  -D <name>[=<value>] Define a preprocessor macro (repeatable)
+  -U <name>           Undefine a preprocessor macro (repeatable)
   -L <dir>            Pass -L<dir> through to the linker (repeatable)
   -l <lib>            Pass -l<lib> through to the linker (repeatable, e.g. -lm)
 

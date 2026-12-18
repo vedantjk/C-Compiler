@@ -7,6 +7,7 @@
 #include "driver/DriverOptions.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
+#include "preprocessor/Preprocessor.h"
 #include "semanticanalyzer/SemanticAnalyzer.h"
 #include "tacky/Pass.h"
 #include "tacky/ast/visitors/TackyDebugPrinter.h"
@@ -24,68 +25,6 @@ static const std::string PRELUDE_SOURCE = "void *malloc(unsigned long size);\n"
                                           "void free(void *p);\n"
                                           "int printf(char *fmt, ...);\n"
                                           "int scanf(char *fmt, ...);\n";
-
-static std::string dirOf(const std::string &path)
-{
-    const auto pos = path.find_last_of("/\\");
-    return pos == std::string::npos ? std::string(".") : path.substr(0, pos);
-}
-
-// Splice quoted #include directives inline, resolving each header relative to
-// the including file's directory first, then searching each -I directory in
-// order. This is the only preprocessing cc89 performs: there are no macros or
-// conditionals, so every other '#' line is left for the lexer to skip. Used so
-// that paired test files can share struct definitions via a header.
-static void spliceIncludes(const std::string &src, const std::string &baseDir,
-                           const std::vector<std::string> &includeDirs, std::ostream &out,
-                           int depth)
-{
-    if (depth > 32)
-        throw std::runtime_error("#include nesting too deep");
-    std::istringstream in(src);
-    std::string line;
-    while (std::getline(in, line))
-    {
-        const size_t hash = line.find_first_not_of(" \t");
-        if (hash != std::string::npos && line[hash] == '#')
-        {
-            const size_t kw = line.find_first_not_of(" \t", hash + 1);
-            if (kw != std::string::npos && line.compare(kw, 7, "include") == 0)
-            {
-                const size_t q1 = line.find('"', kw + 7);
-                const size_t q2 = q1 == std::string::npos ? q1 : line.find('"', q1 + 1);
-                if (q2 != std::string::npos)
-                {
-                    const std::string name = line.substr(q1 + 1, q2 - q1 - 1);
-                    // baseDir first, then each -I directory in order.
-                    std::ifstream hf;
-                    std::string headerPath;
-                    for (size_t d = 0; d <= includeDirs.size(); ++d)
-                    {
-                        const std::string &dir = d == 0 ? baseDir : includeDirs[d - 1];
-                        headerPath = dir + "/" + name;
-                        hf.open(headerPath);
-                        if (hf.is_open())
-                            break;
-                        hf.close();
-                    }
-                    if (!hf.is_open())
-                        throw std::runtime_error("cannot open included file: " + name);
-                    std::stringstream hb;
-                    hb << hf.rdbuf();
-                    hf.close();
-                    spliceIncludes(hb.str(), dirOf(headerPath), includeDirs, out, depth + 1);
-                    out << "\n";
-                    continue;
-                }
-                // <...> system header or malformed: drop it (the lexer would too).
-                out << "\n";
-                continue;
-            }
-        }
-        out << line << "\n";
-    }
-}
 
 // RAII: removes a temporary file when it goes out of scope, so the assembly
 // handed to gcc for -c / link never lingers (even on early return).
@@ -129,11 +68,40 @@ static int run(const cc::driver::DriverOptions &opts)
     buffer << inputFile.rdbuf();
     inputFile.close();
 
-    std::ostringstream preprocessed;
-    spliceIncludes(buffer.str(), dirOf(inputSourcePath), opts.includeDirs, preprocessed, 0);
+    cc::pp::PPOptions ppOpts;
+    ppOpts.includeDirs = opts.includeDirs;
+    ppOpts.defines = opts.defines;
+    ppOpts.undefines = opts.undefines;
+    ppOpts.target = opts.target;
+    ppOpts.stdMode = opts.stdMode;
 
-    diag::DiagnosticEngine diagnosticEngine{inputSourcePath, preprocessed.str()};
-    Lexer lexer{preprocessed.str(), diagnosticEngine};
+    diag::DiagnosticEngine ppDiag{inputSourcePath, buffer.str()};
+    cc::pp::Preprocessor preprocessor{ppDiag, std::move(ppOpts)};
+    const std::string preprocessedText = preprocessor.preprocess(buffer.str(), inputSourcePath);
+
+    if (ppDiag.hasErrors())
+    {
+        ppDiag.print();
+        return 1;
+    }
+
+    if (opts.stage == DriverStage::Preprocess)
+    {
+        if (opts.outputPath.empty() || opts.outputPath == "-")
+        {
+            std::cout << preprocessedText;
+            return 0;
+        }
+        std::ofstream ppOut(opts.outputPath);
+        if (!ppOut.is_open())
+            throw std::runtime_error("failed to write preprocessed output: " + opts.outputPath);
+        ppOut << preprocessedText;
+        ppOut.close();
+        return 0;
+    }
+
+    diag::DiagnosticEngine diagnosticEngine{inputSourcePath, preprocessedText};
+    Lexer lexer{preprocessedText, diagnosticEngine};
     auto tokens = lexer.generateTokens();
 
     if (diagnosticEngine.hasErrors())
