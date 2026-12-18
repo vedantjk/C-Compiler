@@ -5,6 +5,7 @@
 #include "../ASTNodes/TackyASTNode.h"
 #include "../ASTNodes/TackyProgram.h"
 #include "../TopLevelNodes/TackyFunction.h"
+#include "../TopLevelNodes/TackyStaticVariable.h"
 
 #include <iomanip>
 #include <ostream>
@@ -199,6 +200,51 @@ class TackyDebugPrinter
         visit(node.dstPtr);
     }
 
+    void visit(const TackyCopyToOffset &node) const
+    {
+        out << "copy_to_offset ";
+        visit(node.src);
+        out << " -> ";
+        visit(node.dst);
+        out << "[" << node.offset << "]";
+    }
+
+    void visit(const StaticInit &init) const
+    {
+        switch (init.kind)
+        {
+        case StaticInit::Kind::Char:
+            out << "i8(" << init.intVal << ")";
+            break;
+        case StaticInit::Kind::Int:
+            out << "i32(" << init.intVal << ")";
+            break;
+        case StaticInit::Kind::Long:
+            out << "i64(" << init.intVal << ")";
+            break;
+        case StaticInit::Kind::Double:
+            out << "double(" << std::setprecision(17) << init.dblVal << ")";
+            break;
+        case StaticInit::Kind::Zero:
+            out << "zero(" << init.zeroBytes << ")";
+            break;
+        case StaticInit::Kind::String:
+            out << (init.strNull ? "stringz(" : "string(") << init.strVal.size() << " bytes)";
+            break;
+        case StaticInit::Kind::PointerString:
+            out << "ptr_string(" << init.strVal.size() << " bytes)";
+            break;
+        case StaticInit::Kind::PointerLabel:
+            out << "ptr(" << init.strVal;
+            if (init.intVal > 0)
+                out << "+" << init.intVal;
+            else if (init.intVal < 0)
+                out << init.intVal;
+            out << ")";
+            break;
+        }
+    }
+
     void dispatch(const TackyInstruction &node) const
     {
         if (auto *p = dynamic_cast<const TackyReturn *>(&node))
@@ -296,6 +342,11 @@ class TackyDebugPrinter
             visit(*p);
             return;
         }
+        if (auto *p = dynamic_cast<const TackyCopyToOffset *>(&node))
+        {
+            visit(*p);
+            return;
+        }
         throw std::runtime_error("TackyDebugPrinter: unknown TackyInstruction kind");
     }
 
@@ -310,6 +361,19 @@ class TackyDebugPrinter
             dispatch(*instr);
             out << "\n";
         }
+    }
+
+    void visit(const TackyStaticVariable &node) const
+    {
+        out << (node.global ? "global " : "static ") << node.identifier << " (align " << node.align
+            << ") = [";
+        for (size_t i = 0; i < node.inits.size(); ++i)
+        {
+            if (i != 0)
+                out << ", ";
+            visit(node.inits[i]);
+        }
+        out << "]\n";
     }
 
     void visit(const TackyProgram &node) const
@@ -328,6 +392,11 @@ class TackyDebugPrinter
             return;
         }
         if (auto *p = dynamic_cast<const TackyFunction *>(&node))
+        {
+            visit(*p);
+            return;
+        }
+        if (auto *p = dynamic_cast<const TackyStaticVariable *>(&node))
         {
             visit(*p);
             return;

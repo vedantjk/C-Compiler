@@ -154,6 +154,8 @@ if(BUILD_TESTING)
         get_filename_component(stem ${src} NAME_WE)
         add_test(NAME c89_core_validate_${stem}
             COMMAND cc89 --validate ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/${src})
+        add_test(NAME c89_core_tacky_${stem}
+            COMMAND cc89 --tacky ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/${src})
         add_test(NAME c89_core_codegen_${stem}
             COMMAND cc89 --codegen ${CMAKE_CURRENT_SOURCE_DIR}/tests/c89_core/${src})
     endforeach()
