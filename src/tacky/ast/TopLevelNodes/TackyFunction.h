@@ -1,5 +1,4 @@
 #pragma once
-#include "../../../types/TypeQueries.h"
 #include "../../instructions/instructions.h"
 #include "../../instructions/val.h"
 #include "./TackyTopLevelNode.h"
@@ -26,11 +25,12 @@ class TackyFunction : public TackyTopLevelNode
     // each parameter carries its name and width, so codegen sizes the prologue move
     std::vector<TackyParam> params;
     bool global;
-    // System V return classification for a struct-returning function: a MEMORY
-    // return takes a hidden destination pointer in RDI; a register return packs
-    // its eightbytes into RAX/RDX/XMM0/XMM1.
-    bool returnsStruct = false;
-    StructABI returnABI;
+    // Non-empty when the function returns a struct by value; target backends
+    // classify the tag using their own ABI rules (hidden pointer vs registers).
+    std::string returnStructTag;
+
+    bool returnsStruct() const { return !returnStructTag.empty(); }
+
     TackyFunction(const int line_, const int column_, std::string name_, bool global_,
                   std::vector<std::unique_ptr<TackyInstruction>> instructions_,
                   std::vector<TackyParam> params_)

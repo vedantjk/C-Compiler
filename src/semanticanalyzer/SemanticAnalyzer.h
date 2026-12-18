@@ -36,89 +36,6 @@ inline bool isBitwiseOp(const std::string &op)
 
 inline bool isComma(const std::string &op) { return op == ","; }
 
-// The three character types (char, signed char, unsigned char). They are integer
-// types but are promoted to int before taking part in most expressions.
-inline bool isCharacter(const std::shared_ptr<Type> &t)
-{
-    const TypeKind k = t->getKind();
-    return k >= TypeKind::Char && k <= TypeKind::UChar;
-}
-
-inline bool isInteger(const std::shared_ptr<Type> &t)
-{
-    const TypeKind k = t->getKind();
-    return k >= TypeKind::Char && k <= TypeKind::ULong;
-}
-
-inline bool isPointer(const std::shared_ptr<Type> &t) { return t->getKind() == TypeKind::Pointer; }
-
-inline bool isArray(const std::shared_ptr<Type> &t) { return t->getKind() == TypeKind::Array; }
-
-inline bool isStruct(const std::shared_ptr<Type> &t) { return t->getKind() == TypeKind::Struct; }
-
-inline bool isVoid(const std::shared_ptr<Type> &t) { return t->getKind() == TypeKind::Void; }
-
-inline bool isVoidPointer(const std::shared_ptr<Type> &t)
-{
-    if (t->getKind() != TypeKind::Pointer)
-        return false;
-    return isVoid(static_cast<const PointerType *>(t.get())->getInner());
-}
-
-// A type is complete when an object of it has a known size. void is incomplete;
-// a struct is complete once its definition has been processed (a layout exists
-// for its resolved tag); an array is complete iff it has a known extent and
-// its element is (so void[3], int[], and recursively void[3][4] are incomplete).
-inline bool isComplete(const std::shared_ptr<Type> &t)
-{
-    const TypeKind k = t->getKind();
-    if (k == TypeKind::Void)
-        return false;
-    if (k == TypeKind::Array)
-    {
-        const auto *arr = static_cast<const ArrayType *>(t.get());
-        return !arr->isIncomplete() && isComplete(arr->getInner());
-    }
-    if (k == TypeKind::Struct)
-        return findStructLayout(static_cast<const StructType *>(t.get())->getName()) != nullptr;
-    return true;
-}
-
-inline bool isDouble(const std::shared_ptr<Type> &t) { return t->getKind() == TypeKind::Double; }
-
-inline bool isScalar(const std::shared_ptr<Type> &t)
-{
-    return isInteger(t) || isPointer(t) || isDouble(t);
-}
-
-inline bool isUnsigned(const std::shared_ptr<Type> &t)
-{
-    const TypeKind k = t->getKind();
-    return k == TypeKind::UChar || k == TypeKind::UInt || k == TypeKind::ULong;
-}
-
-// Width in bytes of a scalar type; 0 for non-scalars. Used for usual-arithmetic
-// conversions, where the wider integer type wins.
-inline int typeSize(const std::shared_ptr<Type> &t)
-{
-    switch (t->getKind())
-    {
-    case TypeKind::Char:
-    case TypeKind::SChar:
-    case TypeKind::UChar:
-        return 1;
-    case TypeKind::Int:
-    case TypeKind::UInt:
-        return 4;
-    case TypeKind::Long:
-    case TypeKind::ULong:
-    case TypeKind::Pointer:
-        return 8;
-    default:
-        return 0;
-    }
-}
-
 // Common type of two arithmetic operands (callers gate on isInteger), i.e. the
 // usual arithmetic conversions. Same signedness: the wider type wins. Mixed
 // signedness: the unsigned type wins unless the signed type is strictly wider
@@ -176,13 +93,29 @@ class SemanticAnalyzer
 {
     SymbolTable symbolTable;
     Diagnostic::DiagnosticEngine &diag;
+    TypeContext &typeCtx_;
     std::shared_ptr<Type> currentReturnType;
     int loopLabel = 0;
     int labelCounter = 0;
     int structCounter = 0;
 
+    bool isComplete(const std::shared_ptr<Type> &t) const { return ::isComplete(t, typeCtx_); }
+    long long sizeOfType(const std::shared_ptr<Type> &t) const { return ::sizeOfType(t, typeCtx_); }
+    int typeAlignOf(const std::shared_ptr<Type> &t) const { return ::typeAlignOf(t, typeCtx_); }
+    const StructLayout *findStructLayout(const std::string &tag) const
+    {
+        return typeCtx_.findStructLayout(tag);
+    }
+    const StructLayout *structLayoutOf(const std::shared_ptr<Type> &t) const
+    {
+        return typeCtx_.structLayoutOf(t);
+    }
+
   public:
-    explicit SemanticAnalyzer(Diagnostic::DiagnosticEngine &diag) : diag(diag) {}
+    SemanticAnalyzer(Diagnostic::DiagnosticEngine &diag, TypeContext &typeCtx)
+        : diag(diag), typeCtx_(typeCtx)
+    {
+    }
 
     void error(int line, int col, const std::string &msg)
     {
@@ -1509,7 +1442,7 @@ class SemanticAnalyzer
 
         layout.alignment = align;
         layout.size = static_cast<int>((offset + align - 1) / align * align);
-        structLayoutTable()[unique] = layout;
+        typeCtx_.defineStructLayout(unique, std::move(layout));
     }
 
     bool returnsAlways(const Statement *stmt)

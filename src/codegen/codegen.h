@@ -18,6 +18,9 @@
 class codegenDriver
 {
     const ABI &abi_;
+    const TypeContext &typeCtx_;
+
+    StructABI classifyStruct(const std::string &tag) const { return ::classifyStruct(tag, typeCtx_); }
 
     // Per-name object facts recovered from self-typed operands at the start of the
     // stack-slot pass: whether the name is static (RIP-relative) and, for an
@@ -56,7 +59,7 @@ class codegenDriver
     }
 
   public:
-    explicit codegenDriver(const ABI &abi) : abi_(abi) {}
+    codegenDriver(const ABI &abi, const TypeContext &typeCtx) : abi_(abi), typeCtx_(typeCtx) {}
 
     static bool isImmediate(const Operand &op)
     {
@@ -1044,9 +1047,10 @@ class codegenDriver
     {
         std::vector<std::unique_ptr<Instruction>> instructions;
 
-        curReturnsStruct = functionNode.returnsStruct;
-        curReturnABI = functionNode.returnABI;
-        const bool returnsMemory = functionNode.returnsStruct && functionNode.returnABI.inMemory;
+        curReturnsStruct = functionNode.returnsStruct();
+        curReturnABI =
+            curReturnsStruct ? classifyStruct(functionNode.returnStructTag) : StructABI{};
+        const bool returnsMemory = curReturnsStruct && abi_.returnsInMemory(curReturnABI);
         curRetPtrName = ".retptr." + functionNode.name;
         // A MEMORY-class struct return arrives as a hidden destination pointer in
         // RDI; stash it for the return statement, then real params start at RSI.
@@ -1196,9 +1200,10 @@ class codegenDriver
             else if (info && info->objSize)
             {
                 // Reserve the whole array, then align the base (-used) to the
-                // object's alignment.
+                // ABI's object alignment for this array.
+                const int al = abi_.objectAlign(info->objSize, info->objAlign, /*isArray=*/true);
                 used += static_cast<int>(info->objSize);
-                used += (info->objAlign - used % info->objAlign) % info->objAlign;
+                used += (al - used % al) % al;
             }
             else if (type == AssemblyType::QUADWORD || type == AssemblyType::DOUBLE)
             {
@@ -1276,9 +1281,10 @@ class codegenDriver
     std::unique_ptr<codegenStaticVariable>
     processStaticVariable(const TackyStaticVariable &variable)
     {
+        const int align = abi_.objectAlign(variable.byteSize, variable.align, variable.isArray);
         return std::make_unique<codegenStaticVariable>(variable.line, variable.column,
                                                        variable.identifier, variable.global,
-                                                       variable.inits, variable.align);
+                                                       variable.inits, align);
     }
 
     std::unique_ptr<codegenProgram> codegen(const TackyProgram &prog)

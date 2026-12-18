@@ -2,6 +2,7 @@
 
 #include "types.h"
 
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -23,29 +24,38 @@ struct StructLayout
     std::vector<MemberEntry> members;
 };
 
-// Per-translation-unit registry of struct layouts, keyed by each tag's resolved
-// (uniquely mangled) name. The semantic analyzer fills this in as it validates
-// each definition; TACKY and codegen read it for member offsets, object sizes,
-// and System V ABI classification. A tag that is declared but not defined has no
-// entry here — that absence is exactly what makes its type incomplete.
+// Per-translation-unit registry of type metadata (currently struct layouts,
+// keyed by each tag's resolved unique name). Owned explicitly by the driver or
+// test harness and passed into semantic analysis, TACKY lowering, and codegen
+// so multiple compilations in the same process never share hidden global state.
 //
-// One process compiles one translation unit, so a single global table is enough.
-inline std::unordered_map<std::string, StructLayout> &structLayoutTable()
+// A tag that is declared but not defined has no entry here — that absence is
+// what makes its type incomplete.
+class TypeContext
 {
-    static std::unordered_map<std::string, StructLayout> table;
-    return table;
-}
+    std::unordered_map<std::string, StructLayout> structLayouts_;
 
-inline const StructLayout *findStructLayout(const std::string &tag)
-{
-    auto &t = structLayoutTable();
-    auto it = t.find(tag);
-    return it == t.end() ? nullptr : &it->second;
-}
+  public:
+    void defineStructLayout(const std::string &tag, StructLayout layout)
+    {
+        structLayouts_[tag] = std::move(layout);
+    }
 
-inline const StructLayout *structLayoutOf(const std::shared_ptr<Type> &t)
-{
-    if (const auto s = std::dynamic_pointer_cast<StructType>(t))
-        return findStructLayout(s->getName());
-    return nullptr;
-}
+    const StructLayout *findStructLayout(const std::string &tag) const
+    {
+        auto it = structLayouts_.find(tag);
+        return it == structLayouts_.end() ? nullptr : &it->second;
+    }
+
+    const StructLayout *structLayoutOf(const std::shared_ptr<Type> &t) const
+    {
+        if (t && t->getKind() == TypeKind::Struct)
+            return findStructLayout(static_cast<const StructType *>(t.get())->getName());
+        return nullptr;
+    }
+
+    bool hasStructLayout(const std::string &tag) const
+    {
+        return structLayouts_.find(tag) != structLayouts_.end();
+    }
+};

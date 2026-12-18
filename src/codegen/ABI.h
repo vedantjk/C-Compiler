@@ -11,6 +11,80 @@
 #include <vector>
 
 // ---------------------------------------------------------------------------
+// System V AMD64 eightbyte classification (reduced to our scalar set).
+//
+// A struct of <=16 bytes travels in one or two registers; each eightbyte is SSE
+// when every scalar overlapping it is a `double`, otherwise INTEGER. A struct
+// >16 bytes is class MEMORY: passed on the stack, returned via a hidden pointer.
+// ---------------------------------------------------------------------------
+enum class Eightbyte
+{
+    Integer,
+    SSE
+};
+
+struct StructABI
+{
+    long long size = 0;
+    int align = 1;
+    bool inMemory = false;          // size > 16
+    std::vector<Eightbyte> classes; // one entry per eightbyte (empty if inMemory)
+};
+
+// Append the scalar leaves of `type` (each is `<double?, byteOffset>`) placed at
+// the given base offset. Each scalar lies wholly within one eightbyte because of
+// natural alignment, so only its starting offset matters.
+inline void abiFlattenLeaves(const std::shared_ptr<Type> &type, long long base,
+                             const TypeContext &ctx,
+                             std::vector<std::pair<bool, long long>> &out)
+{
+    if (type->getKind() == TypeKind::Struct)
+    {
+        const auto *s = static_cast<const StructType *>(type.get());
+        if (const StructLayout *l = ctx.findStructLayout(s->getName()))
+            for (const auto &m : l->members)
+                abiFlattenLeaves(m.type, base + m.offset, ctx, out);
+        return;
+    }
+    if (type->getKind() == TypeKind::Array)
+    {
+        const auto *a = static_cast<const ArrayType *>(type.get());
+        const long long es = sizeOfType(a->getInner(), ctx);
+        for (size_t i = 0; i < a->getSize(); ++i)
+            abiFlattenLeaves(a->getInner(), base + static_cast<long long>(i) * es, ctx, out);
+        return;
+    }
+    out.emplace_back(type->getKind() == TypeKind::Double, base);
+}
+
+inline StructABI classifyStruct(const std::string &tag, const TypeContext &ctx)
+{
+    StructABI abi;
+    const StructLayout *layout = ctx.findStructLayout(tag);
+    if (!layout)
+        return abi;
+    abi.size = layout->size;
+    abi.align = layout->alignment;
+    if (layout->size > 16)
+    {
+        abi.inMemory = true;
+        return abi;
+    }
+    const size_t n = static_cast<size_t>((layout->size + 7) / 8);
+    abi.classes.assign(n, Eightbyte::SSE); // SSE unless a non-double leaf appears
+    std::vector<std::pair<bool, long long>> leaves;
+    for (const auto &m : layout->members)
+        abiFlattenLeaves(m.type, m.offset, ctx, leaves);
+    for (const auto &[isDbl, off] : leaves)
+    {
+        const size_t eb = static_cast<size_t>(off / 8);
+        if (!isDbl && eb < abi.classes.size())
+            abi.classes[eb] = Eightbyte::Integer;
+    }
+    return abi;
+}
+
+// ---------------------------------------------------------------------------
 // ABI — abstract interface for calling-convention / ABI decisions.
 //
 // A single concrete implementation (SysVx86_64ABI) carries the System V
@@ -75,6 +149,10 @@ struct ABI
     // Stack alignment in bytes (16 for SysV).
     virtual int stackAlignment() const = 0;
 
+    // Allocation alignment for a standalone object (local array or static var).
+    // SysV AMD64 promotes arrays >= 16 bytes to 16-byte alignment.
+    virtual int objectAlign(long long size, int naturalAlign, bool isArray) const = 0;
+
     // True when the struct must be returned via a hidden memory pointer.
     virtual bool returnsInMemory(const StructABI &sabi) const = 0;
 
@@ -106,6 +184,11 @@ struct SysVx86_64ABI : ABI
     RegisterName hiddenReturnPtrReg() const override { return RegisterName::DI; }
 
     int stackAlignment() const override { return 16; }
+
+    int objectAlign(long long size, int naturalAlign, bool isArray) const override
+    {
+        return (isArray && size >= 16) ? std::max(naturalAlign, 16) : naturalAlign;
+    }
 
     bool returnsInMemory(const StructABI &sabi) const override { return sabi.inMemory; }
 

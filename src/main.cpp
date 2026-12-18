@@ -166,7 +166,8 @@ static int run(const DriverOptions &opts)
         p->nodes.insert(p->nodes.begin(), std::make_move_iterator(preludeProgram->nodes.begin()),
                         std::make_move_iterator(preludeProgram->nodes.end()));
 
-        SemanticAnalyzer semanticAnalyzer{diagnosticEngine};
+        TypeContext typeCtx;
+        SemanticAnalyzer semanticAnalyzer{diagnosticEngine, typeCtx};
         semanticAnalyzer.validate(*p);
         if (diagnosticEngine.hasErrors())
         {
@@ -179,7 +180,7 @@ static int run(const DriverOptions &opts)
         if (opts.stage == DriverStage::Validate)
             return 0;
 
-        TackyDriver tackyDriver;
+        TackyDriver tackyDriver{typeCtx};
         auto tackyProg = tackyDriver.tacky(*p);
 
         verify(*tackyProg);
@@ -200,7 +201,7 @@ static int run(const DriverOptions &opts)
         }
 
         SysVx86_64ABI sysVAbi;
-        codegenDriver driver{sysVAbi};
+        codegenDriver driver{sysVAbi, typeCtx};
         auto cgProgram = driver.codegen(*tackyProg);
 
         std::ostringstream asmBuffer;

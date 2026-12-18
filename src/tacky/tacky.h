@@ -28,6 +28,19 @@
 
 class TackyDriver
 {
+    const TypeContext &typeCtx_;
+
+    long long sizeOfType(const std::shared_ptr<Type> &t) const { return ::sizeOfType(t, typeCtx_); }
+    int typeAlignOf(const std::shared_ptr<Type> &t) const { return ::typeAlignOf(t, typeCtx_); }
+    const StructLayout *findStructLayout(const std::string &tag) const
+    {
+        return typeCtx_.findStructLayout(tag);
+    }
+    const StructLayout *structLayoutOf(const std::shared_ptr<Type> &t) const
+    {
+        return typeCtx_.structLayoutOf(t);
+    }
+
     ConstantType returnConstantType(const std::shared_ptr<Type> &literalType)
     {
         if (std::dynamic_pointer_cast<UnsignedLongType>(literalType))
@@ -62,33 +75,33 @@ class TackyDriver
     }
 
     // Element size a pointer steps by: the size of what it points to.
-    static long long pointeeSize(const std::shared_ptr<Type> &ptrType)
+    long long pointeeSize(const std::shared_ptr<Type> &ptrType) const
     {
         const auto p = std::dynamic_pointer_cast<PointerType>(ptrType);
         return p ? sizeOfType(p->getInner()) : 1;
     }
 
     // Record an aggregate local so codegen can size its stack slot. Arrays carry
-    // only size/align; structs additionally carry their System V classification.
+    // size and natural alignment (backends apply any ABI array alignment rule);
+    // structs carry their resolved tag for ABI classification.
     void recordArrayObject(const std::string &name, const std::shared_ptr<Type> &t)
     {
-        if (std::dynamic_pointer_cast<ArrayType>(t))
+        if (isArray(t))
         {
             varInfo[name].objSize = sizeOfType(t);
-            varInfo[name].objAlign = objectAlignOf(t);
+            varInfo[name].objAlign = typeAlignOf(t);
         }
-        else if (const auto s = std::dynamic_pointer_cast<StructType>(t))
+        else if (isStruct(t))
         {
-            varInfo[name].structTag = s->getName();
+            varInfo[name].structTag = static_cast<const StructType *>(t.get())->getName();
         }
     }
 
-    static bool isStructType(const std::shared_ptr<Type> &t)
-    {
-        return std::dynamic_pointer_cast<StructType>(t) != nullptr;
-    }
+    static bool isStructType(const std::shared_ptr<Type> &t) { return isStruct(t); }
 
   public:
+    explicit TackyDriver(const TypeContext &typeCtx) : typeCtx_(typeCtx) {}
+
     std::unordered_map<std::string, int> tempCounters;
     std::set<Symbol *> seenVarDecls;
 
@@ -1324,12 +1337,11 @@ class TackyDriver
         auto fn =
             std::make_unique<TackyFunction>(functionNode.line, functionNode.col, functionNode.name,
                                             global, std::move(instructions), params);
-        // Function::type is the return type; a struct return drives the hidden-pointer
-        // (MEMORY) or register packing convention in codegen.
+        // Function::type is the return type; a struct return carries its resolved
+        // struct tag so each target backend can apply its own return convention.
         if (isStructType(functionNode.type))
         {
-            fn->returnsStruct = true;
-            fn->returnABI = classifyStruct(structTagOf(functionNode.type));
+            fn->returnStructTag = structTagOf(functionNode.type);
         }
         return fn;
     }
@@ -1369,8 +1381,9 @@ class TackyDriver
             if (!symbol->defined && !symbol->tentative)
                 continue;
             std::vector<StaticInit> inits = symbol->staticInits;
+            const long long totalBytes = sizeOfType(symbol->type);
             if (inits.empty())
-                inits.push_back(StaticInit::zero(sizeOfType(symbol->type)));
+                inits.push_back(StaticInit::zero(totalBytes));
             // A static `char *` initialized from a string literal: intern the bytes
             // and replace the placeholder with a pointer to that constant's label.
             for (auto &si : inits)
@@ -1378,8 +1391,8 @@ class TackyDriver
                     si = StaticInit::ptrLabel(internBytes(si.strVal));
             nodes.push_back(std::make_unique<TackyStaticVariable>(
                 symbol->line, symbol->column, symbol->uniqueName,
-                symbol->linkage == Linkage::External, std::move(inits),
-                objectAlignOf(symbol->type)));
+                symbol->linkage == Linkage::External, std::move(inits), typeAlignOf(symbol->type),
+                totalBytes, isArray(symbol->type)));
         }
         // Emit interned string literals as null-terminated static constants.
         for (const auto &sc : stringConstants)

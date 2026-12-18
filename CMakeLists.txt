@@ -60,9 +60,15 @@ add_executable(test_driver
 )
 target_include_directories(test_driver PRIVATE ${CMAKE_SOURCE_DIR}/src)
 
+# TypeContext / ABI isolation tests (Issue #17).
+add_executable(test_type_context
+    src/types/tests/test_type_context.cpp
+)
+target_include_directories(test_type_context PRIVATE ${CMAKE_SOURCE_DIR}/src)
+
 # Apply the sanitizer flags to every build target.
 if(CC89_SANITIZER_FLAGS)
-    foreach(tgt IN ITEMS cc89 test_lexer test_driver)
+    foreach(tgt IN ITEMS cc89 test_lexer test_driver test_type_context)
         target_compile_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
         target_link_options(${tgt} PRIVATE ${CC89_SANITIZER_FLAGS})
     endforeach()
@@ -80,6 +86,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_test(NAME test_lexer COMMAND $<TARGET_FILE:test_lexer>)
     add_test(NAME test_driver COMMAND $<TARGET_FILE:test_driver>)
+    add_test(NAME test_type_context COMMAND $<TARGET_FILE:test_type_context>)
 
     # Driver CLI smoke tests (Issue #2). All cross-platform: -S never invokes
     # gcc, and the failure cases exit before any host tooling is touched.

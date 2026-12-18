@@ -2,6 +2,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 // Kind tag for every concrete Type subclass. ORDER matters: characters are
 // Char..UChar (contiguous), integers are Char..ULong (contiguous superset).
