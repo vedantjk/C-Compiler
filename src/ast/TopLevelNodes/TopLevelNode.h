@@ -2,6 +2,9 @@
 
 #include "../ASTNodes/ASTNode.h"
 
+namespace cc::ast
+{
+
 class TopLevelNode : public ASTNode
 {
   public:
@@ -10,3 +13,5 @@ class TopLevelNode : public ASTNode
 
     static bool classof(NodeKind k) { return k >= NodeKind::_FirstTop && k <= NodeKind::_LastTop; }
 };
+
+} // namespace cc::ast

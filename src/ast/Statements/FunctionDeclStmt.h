@@ -6,6 +6,9 @@
 #include <ostream>
 #include <utility>
 
+namespace cc::ast
+{
+
 // A function declaration (forward prototype) appearing at block scope, e.g.
 // `int foo(void);` inside a function body. It wraps the parsed prototype so the
 // enclosing block's statement list can carry it; its visibility is scoped to
@@ -32,3 +35,5 @@ class FunctionDeclStmt : public Statement
             declaration->print(out, tab);
     }
 };
+
+} // namespace cc::ast

@@ -10,6 +10,9 @@
 #include <string>
 #include <vector>
 
+namespace cc::codegen
+{
+
 // ---------------------------------------------------------------------------
 // System V AMD64 eightbyte classification (reduced to our scalar set).
 //
@@ -31,7 +34,7 @@ struct StructABI
     std::vector<Eightbyte> classes; // one entry per eightbyte (empty if inMemory)
 };
 
-StructABI classifyStruct(const std::string &tag, const TypeContext &ctx);
+StructABI classifyStruct(const std::string &tag, const types::TypeContext &ctx);
 
 // ---------------------------------------------------------------------------
 // ABI — abstract interface for calling-convention / ABI decisions.
@@ -59,18 +62,18 @@ struct Slot
     int objOff;       // byte offset within a struct argument (0 for scalars)
     int stackIndex;   // for STACK: index among stack slots
     bool scalar;      // scalar argument (source/dest is `val`, not a struct slot)
-    TackyVal val{TackyConstant(0, ConstantType::INT)};
+    tacky::TackyVal val{tacky::TackyConstant(0, tacky::ConstantType::INT)};
 };
 
 struct Arg
 {
     bool isStruct = false;
-    bool isStatic = false;                             // struct object has static storage
-    std::string name;                                  // struct object name
-    std::string structTag;                             // struct tag, stamps slot PseudoMems
-    StructABI abi;                                     // struct classification
-    TackyVal val{TackyConstant(0, ConstantType::INT)}; // scalar value
-    AssemblyType stype = AssemblyType::LONGWORD;       // scalar width
+    bool isStatic = false; // struct object has static storage
+    std::string name;      // struct object name
+    std::string structTag; // struct tag, stamps slot PseudoMems
+    StructABI abi;         // struct classification
+    tacky::TackyVal val{tacky::TackyConstant(0, tacky::ConstantType::INT)}; // scalar value
+    AssemblyType stype = AssemblyType::LONGWORD;                            // scalar width
     bool sdouble = false;
 };
 
@@ -180,3 +183,5 @@ struct SysVx86_64ABI : ABI
     // Assembly width of an AssemblyType in bytes.
     static int bytesOf(AssemblyType t);
 };
+
+} // namespace cc::codegen

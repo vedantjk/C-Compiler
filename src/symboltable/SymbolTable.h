@@ -6,6 +6,9 @@
 #include <unordered_map>
 #include <vector>
 
+namespace cc::sema
+{
+
 enum class Kind
 {
     VARIABLE,
@@ -49,11 +52,11 @@ struct Symbol
 {
     std::string name;
     std::string uniqueName;
-    std::shared_ptr<Type> type;
+    std::shared_ptr<types::Type> type;
     Kind kind;
     int line, column;
-    ASTNode *node = nullptr; // non-owning back-edge; Program owns every node for the whole compile,
-                             // so it never dangles
+    ast::ASTNode *node = nullptr; // non-owning back-edge; Program owns every node for the whole
+                                  // compile, so it never dangles
 
     // Filled in by semantic analysis for storage-class handling / codegen.
     Linkage linkage = Linkage::None;
@@ -62,8 +65,8 @@ struct Symbol
     bool tentative = false; // file-scope variable, no init, no extern
     // Folded static-initializer image for static-duration vars (scalars: one
     // entry; arrays: a flat sequence). Empty means "zero the whole object".
-    std::vector<StaticInit> staticInits;
-    Symbol(std::string name, std::shared_ptr<Type> type, int line, int column, Kind kind)
+    std::vector<types::StaticInit> staticInits;
+    Symbol(std::string name, std::shared_ptr<types::Type> type, int line, int column, Kind kind)
         : name(std::move(name)), type(std::move(type)), kind(kind), line(line), column(column)
     {
     }
@@ -172,3 +175,5 @@ class SymbolTable
 
     void exitScope() { scopes.pop_back(); }
 };
+
+} // namespace cc::sema

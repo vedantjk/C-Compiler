@@ -5,6 +5,9 @@
 #include <memory>
 #include <utility>
 
+namespace cc::ast
+{
+
 class MemberExpr : public Expression
 {
   public:
@@ -33,3 +36,5 @@ class MemberExpr : public Expression
         out << field;
     }
 };
+
+} // namespace cc::ast

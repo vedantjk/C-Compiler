@@ -1,5 +1,8 @@
 #pragma once
 
+namespace cc
+{
+
 enum class UnaryOp
 {
     Complement,
@@ -35,3 +38,5 @@ enum class BinaryOp
     Or,
     Xor
 };
+
+} // namespace cc

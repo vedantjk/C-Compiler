@@ -2,13 +2,16 @@
 #include "../../types/types.h"
 #include "Expressions.h"
 
+namespace cc::ast
+{
+
 class SizeOfExpr : public Expression
 {
   public:
-    std::shared_ptr<Type> type;
+    std::shared_ptr<types::Type> type;
     std::unique_ptr<Expression> expr;
 
-    SizeOfExpr(int line, int col, std::shared_ptr<Type> type = nullptr,
+    SizeOfExpr(int line, int col, std::shared_ptr<types::Type> type = nullptr,
                std::unique_ptr<Expression> expr = nullptr)
         : Expression(NodeKind::SizeOfExpr, line, col), type(std::move(type)), expr(std::move(expr))
     {
@@ -26,3 +29,5 @@ class SizeOfExpr : public Expression
         out << ")";
     }
 };
+
+} // namespace cc::ast

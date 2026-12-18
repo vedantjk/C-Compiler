@@ -1,5 +1,12 @@
 #include "parser.h"
 
+namespace cc::parser
+{
+using namespace cc::lexer;
+using namespace cc::types;
+using namespace cc::ast;
+using namespace cc::diag;
+
 // ============================================================
 // Cursor helpers — peek, consume, expect
 // ============================================================
@@ -34,7 +41,7 @@ const Token &Parser::curToken() const
 // ============================================================
 [[noreturn]] void Parser::error(int line, int col, const std::string &message)
 {
-    diagnosticEngine.report(Diagnostic::DiagLevel::PARSER, {line, col}, message);
+    diagnosticEngine.report(diag::DiagLevel::PARSER, {line, col}, message);
     throw ParseError{};
 }
 
@@ -429,22 +436,22 @@ std::pair<std::vector<ParamInfo>, bool> Parser::parseParamList()
 Declarator Parser::processDeclarator(const std::shared_ptr<DeclaratorNode> &node,
                                      const std::shared_ptr<Type> &baseType)
 {
-    if (auto id = std::dynamic_pointer_cast<IdentDeclarator>(node))
+    if (auto id = dyn_pointer_cast<IdentDeclarator>(node))
         return Declarator{baseType, id->name, id->line, id->col, {}};
-    if (auto p = std::dynamic_pointer_cast<PointerDeclarator>(node))
+    if (auto p = dyn_pointer_cast<PointerDeclarator>(node))
         return processDeclarator(p->inner, std::make_shared<PointerType>(baseType));
-    if (auto a = std::dynamic_pointer_cast<ArrayDeclarator>(node))
+    if (auto a = dyn_pointer_cast<ArrayDeclarator>(node))
         return processDeclarator(
             a->inner, a->size ? std::static_pointer_cast<Type>(
                                     std::make_shared<ArrayType>(baseType, *a->size))
                               : std::static_pointer_cast<Type>(
                                     std::make_shared<ArrayType>(baseType, std::nullopt)));
 
-    auto f = std::dynamic_pointer_cast<FunDeclarator>(node);
+    auto f = dyn_pointer_cast<FunDeclarator>(node);
     // The thing being declared as a function must be a plain identifier; a
     // non-identifier inner means a function pointer or a function returning a
     // function, neither of which this compiler supports.
-    auto idInner = std::dynamic_pointer_cast<IdentDeclarator>(f->inner);
+    auto idInner = dyn_pointer_cast<IdentDeclarator>(f->inner);
     if (!idInner)
         error("function pointers and functions returning functions are not supported");
 
@@ -453,7 +460,7 @@ Declarator Parser::processDeclarator(const std::shared_ptr<DeclaratorNode> &node
     for (const auto &pinfo : f->params)
     {
         Declarator pd = processDeclarator(pinfo.declarator, pinfo.baseType);
-        if (std::dynamic_pointer_cast<FunctionType>(pd.type))
+        if (dyn_pointer_cast<FunctionType>(pd.type))
             error("function pointers as parameters are not supported");
         const int pl = pd.name.empty() ? pinfo.line : pd.line;
         const int pc = pd.name.empty() ? pinfo.col : pd.col;
@@ -471,7 +478,7 @@ std::shared_ptr<Type> Parser::parseAbstractDeclarator(std::shared_ptr<Type> base
         error("unexpected identifier in abstract declarator");
     // Abstract function declarators (e.g. the "(void)" in "(int (void)) 0") are
     // not supported — there is no expression to cast to a function type.
-    if (std::dynamic_pointer_cast<FunctionType>(d.type))
+    if (dyn_pointer_cast<FunctionType>(d.type))
         error("abstract function declarators are not supported");
     return d.type;
 }
@@ -757,7 +764,7 @@ Parser::DeclList Parser::parseDeclarationList(const std::shared_ptr<Type> &baseT
 {
     Declarator first = processDeclarator(parseDeclarator(false), baseType);
 
-    if (auto fnType = std::dynamic_pointer_cast<FunctionType>(first.type))
+    if (auto fnType = dyn_pointer_cast<FunctionType>(first.type))
     {
         std::unique_ptr<BlockStmt> body;
         if (peek() == LEFT_BRACE)
@@ -787,7 +794,7 @@ Parser::DeclList Parser::parseDeclarationList(const std::shared_ptr<Type> &baseT
     {
         consume();
         Declarator d = processDeclarator(parseDeclarator(false), baseType);
-        if (std::dynamic_pointer_cast<FunctionType>(d.type))
+        if (dyn_pointer_cast<FunctionType>(d.type))
             error("cannot mix function and variable declarations");
         addVar(d);
     }
@@ -1068,7 +1075,7 @@ std::unique_ptr<BlockStmt> Parser::parseBlockStmt()
     if (peek() == RIGHT_BRACE)
         consume();
     else
-        diagnosticEngine.report(Diagnostic::DiagLevel::PARSER, {blockStart.line, blockStart.col},
+        diagnosticEngine.report(diag::DiagLevel::PARSER, {blockStart.line, blockStart.col},
                                 "missing '}' to close this block");
     return std::make_unique<BlockStmt>(blockStart.line, blockStart.col, std::move(statements));
 }
@@ -1082,7 +1089,7 @@ std::unique_ptr<StructDecl> Parser::parseStructForwardDecl(const std::shared_ptr
                                                            int line, int col)
 {
     expect(SEMI_COLON);
-    auto st = std::dynamic_pointer_cast<StructType>(structType);
+    auto st = dyn_pointer_cast<StructType>(structType);
     return std::make_unique<StructDecl>(st->getName(), std::vector<StructField>{}, line, col,
                                         structType, false);
 }
@@ -1091,7 +1098,7 @@ std::unique_ptr<StructDecl> Parser::parseStructForwardDecl(const std::shared_ptr
 // i.e. a forward declaration rather than a definition or an object declaration.
 bool Parser::atStructForwardDecl(const std::shared_ptr<Type> &type)
 {
-    return std::dynamic_pointer_cast<StructType>(type) && peek() == SEMI_COLON;
+    return dyn_pointer_cast<StructType>(type) && peek() == SEMI_COLON;
 }
 
 std::unique_ptr<StructDecl> Parser::parseStructDecl(const std::shared_ptr<Type> &structType,
@@ -1109,7 +1116,7 @@ std::unique_ptr<StructDecl> Parser::parseStructDecl(const std::shared_ptr<Type> 
         while (peek() != SEMI_COLON && peek() != EOF_TOKEN)
         {
             Declarator d = processDeclarator(parseDeclarator(false), type);
-            if (std::dynamic_pointer_cast<FunctionType>(d.type))
+            if (dyn_pointer_cast<FunctionType>(d.type))
                 error(d.line, d.col, "struct member '" + d.name + "' cannot have function type");
             fields.emplace_back(d.type, d.name, d.line, d.col);
             if (peek() == COMMA)
@@ -1119,7 +1126,7 @@ std::unique_ptr<StructDecl> Parser::parseStructDecl(const std::shared_ptr<Type> 
     }
     expect(RIGHT_BRACE);
     expect(SEMI_COLON);
-    auto actualStructType = std::dynamic_pointer_cast<StructType>(structType);
+    auto actualStructType = dyn_pointer_cast<StructType>(structType);
     return std::make_unique<StructDecl>(actualStructType->getName(), fields, line, col, structType);
 }
 
@@ -1167,3 +1174,5 @@ std::unique_ptr<Program> Parser::ParseProgram()
     }
     return std::make_unique<Program>(std::move(nodes));
 }
+
+} // namespace cc::parser

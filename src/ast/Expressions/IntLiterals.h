@@ -4,12 +4,15 @@
 
 #include "./Expressions.h"
 
+namespace cc::ast
+{
+
 class IntLiterals : public Expression
 {
   public:
     unsigned long long value;
-    std::shared_ptr<Type> type;
-    IntLiterals(int line_, int col_, unsigned long long value_, std::shared_ptr<Type> type_)
+    std::shared_ptr<types::Type> type;
+    IntLiterals(int line_, int col_, unsigned long long value_, std::shared_ptr<types::Type> type_)
         : Expression(NodeKind::IntLiterals, line_, col_), value(value_), type(std::move(type_))
     {
     }
@@ -18,3 +21,5 @@ class IntLiterals : public Expression
 
     void print(std::ostream &out, int /*tab*/) const override { out << value; }
 };
+
+} // namespace cc::ast

@@ -5,6 +5,9 @@
 #include <memory>
 #include <ostream>
 
+namespace cc::ast
+{
+
 class IfStmt : public Statement
 {
   public:
@@ -48,3 +51,5 @@ class IfStmt : public Statement
         }
     }
 };
+
+} // namespace cc::ast

@@ -1,8 +1,14 @@
 #include "SemanticAnalyzer.h"
 
+namespace cc::sema
+{
+using namespace cc::types;
+using namespace cc::ast;
+using namespace cc::diag;
+
 void SemanticAnalyzer::error(int line, int col, const std::string &msg)
 {
-    diag.report(Diagnostic::DiagLevel::SEMANTIC, {line, col}, msg);
+    diag.report(diag::DiagLevel::SEMANTIC, {line, col}, msg);
 }
 
 void SemanticAnalyzer::check(const std::string &name, const std::shared_ptr<Symbol> &symbol,
@@ -68,7 +74,7 @@ void SemanticAnalyzer::declareFunction(Function &node, const std::shared_ptr<Fun
         }
         if (node.statements)
         {
-            auto prevNode = dynamic_cast<Function *>(g->node);
+            auto prevNode = dyn_cast<Function>(g->node);
             if (prevNode && prevNode->statements)
             {
                 error(node.getLine(), node.getCol(),
@@ -102,7 +108,7 @@ void SemanticAnalyzer::analyzeStructDecl(StructDecl &structDecl)
     const auto setResolvedName = [&](const std::string &unique)
     {
         structDecl.name = unique;
-        if (auto st = std::dynamic_pointer_cast<StructType>(structDecl.baseType))
+        if (auto st = dyn_pointer_cast<StructType>(structDecl.baseType))
             st->setName(unique);
     };
 
@@ -167,7 +173,7 @@ void SemanticAnalyzer::analyzeStructDecl(StructDecl &structDecl)
         seen.emplace(f.name, f.line);
 
         resolveTags(f.type, f.line, f.column);
-        if (std::dynamic_pointer_cast<FunctionType>(f.type))
+        if (dyn_pointer_cast<FunctionType>(f.type))
         {
             error(f.line, f.column, "struct member '" + f.name + "' cannot have function type.");
             ok = false;
@@ -253,8 +259,8 @@ bool SemanticAnalyzer::arrayTypesCompatible(const std::shared_ptr<Type> &a,
 {
     if (a->equals(*b))
         return true;
-    auto aArr = std::dynamic_pointer_cast<ArrayType>(a);
-    auto bArr = std::dynamic_pointer_cast<ArrayType>(b);
+    auto aArr = dyn_pointer_cast<ArrayType>(a);
+    auto bArr = dyn_pointer_cast<ArrayType>(b);
     if (aArr && bArr && (aArr->isIncomplete() || bArr->isIncomplete()))
         return aArr->getInner()->equals(*bArr->getInner());
     return false;
@@ -394,8 +400,8 @@ void SemanticAnalyzer::analyzeVarDecl(VarDecl &variable)
     // both carry the complete type. (A non-static char a[] = "hi"; has a
     // runtime string copy, which stays an automatic object.)
     const bool unsizedWithInit =
-        hasInit && (std::dynamic_pointer_cast<ArrayType>(variable.type) &&
-                    std::dynamic_pointer_cast<ArrayType>(variable.type)->isIncomplete());
+        hasInit && (dyn_pointer_cast<ArrayType>(variable.type) &&
+                    dyn_pointer_cast<ArrayType>(variable.type)->isIncomplete());
     if (unsizedWithInit)
     {
         if (deduceUnsizedArrayInit(variable))
@@ -848,3 +854,5 @@ void SemanticAnalyzer::validate(Program &program)
         }
     }
 }
+
+} // namespace cc::sema

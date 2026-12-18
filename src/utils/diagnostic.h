@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-namespace Diagnostic
+namespace cc::diag
 {
 
 inline constexpr int TAB_WIDTH = 4;
@@ -64,4 +64,4 @@ class DiagnosticEngine
     void print();
 };
 
-} // namespace Diagnostic
+} // namespace cc::diag

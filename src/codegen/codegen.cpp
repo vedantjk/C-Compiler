@@ -1,5 +1,11 @@
 #include "codegen.h"
 
+namespace cc::codegen
+{
+using namespace cc::types;
+using namespace cc::tacky;
+using namespace cc::regalloc;
+
 std::string codegenDriver::uniqueLabel(const std::string &prefix)
 {
     return prefix + std::to_string(labelCounter++);
@@ -18,10 +24,7 @@ std::string codegenDriver::internDouble(double value, int alignment)
     return it->second;
 }
 
-bool codegenDriver::isImmediate(const Operand &op)
-{
-    return dynamic_cast<const Immediate *>(&op) != nullptr;
-}
+bool codegenDriver::isImmediate(const Operand &op) { return dyn_cast<Immediate>(&op) != nullptr; }
 
 // Assembly width of a TACKY value: char -> 1-byte, long/pointer -> 8-byte
 // quadword, double -> SSE, else 4-byte longword.
@@ -1075,13 +1078,13 @@ std::unique_ptr<codegenFunction> codegenDriver::processFunction(const TackyFunct
 // for non-pseudo operands (immediates, real registers, already-lowered memory).
 bool codegenDriver::pseudoSelfType(const Operand &op, std::string &name, ObjInfo &info)
 {
-    if (auto *p = dynamic_cast<const PseudoRegister *>(&op))
+    if (auto *p = dyn_cast<PseudoRegister>(&op))
     {
         name = p->name;
         info = {p->isStatic, p->objSize, p->objAlign, p->structTag};
         return true;
     }
-    if (auto *m = dynamic_cast<const PseudoMem *>(&op))
+    if (auto *m = dyn_cast<PseudoMem>(&op))
     {
         name = m->name;
         info = {m->isStatic, m->objSize, m->objAlign, m->structTag};
@@ -1099,12 +1102,12 @@ void codegenDriver::lowerPseudoSlot(std::unique_ptr<Operand> &slot,
     std::string name;
     int extra = 0;
     AssemblyType type = AssemblyType::LONGWORD;
-    if (auto *p = dynamic_cast<PseudoRegister *>(slot.get()))
+    if (auto *p = dyn_cast<PseudoRegister>(slot.get()))
     {
         name = p->name;
         type = p->type;
     }
-    else if (auto *m = dynamic_cast<PseudoMem *>(slot.get()))
+    else if (auto *m = dyn_cast<PseudoMem>(slot.get()))
     {
         name = m->name;
         extra = m->offset;
@@ -1211,7 +1214,7 @@ void codegenDriver::removePseudos(codegenProgram &prog)
 {
     for (auto &node : prog.nodes)
     {
-        if (auto *p = dynamic_cast<codegenFunction *>(node.get()))
+        if (auto *p = dyn_cast<codegenFunction>(node.get()))
         {
             removePseudosFromFunction(*p);
         }
@@ -1232,11 +1235,11 @@ std::unique_ptr<codegenProgram> codegenDriver::codegen(const TackyProgram &prog)
     std::vector<std::unique_ptr<codegenTopLevelNode>> nodes;
     for (const auto &node : prog.nodes)
     {
-        if (auto *p = dynamic_cast<TackyFunction *>(node.get()))
+        if (auto *p = dyn_cast<TackyFunction>(node.get()))
         {
             nodes.push_back(processFunction(*p));
         }
-        else if (auto *p = dynamic_cast<TackyStaticVariable *>(node.get()))
+        else if (auto *p = dyn_cast<TackyStaticVariable>(node.get()))
         {
             nodes.push_back(processStaticVariable(*p));
         }
@@ -1249,7 +1252,7 @@ std::unique_ptr<codegenProgram> codegenDriver::codegen(const TackyProgram &prog)
 
     removePseudos(*codegenAST);
     for (auto &node : codegenAST->nodes)
-        if (auto *p = dynamic_cast<codegenFunction *>(node.get()))
+        if (auto *p = dyn_cast<codegenFunction>(node.get()))
             abi_.legalize(p->instructions);
 
     for (auto &c : constPool)
@@ -1257,3 +1260,5 @@ std::unique_ptr<codegenProgram> codegenDriver::codegen(const TackyProgram &prog)
 
     return codegenAST;
 }
+
+} // namespace cc::codegen

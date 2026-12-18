@@ -4,6 +4,9 @@
 #include <optional>
 #include <utility>
 
+namespace cc::tacky
+{
+
 enum class TackyKind
 {
     Return,
@@ -288,3 +291,5 @@ class TackyCopyToOffset : public TackyInstruction
     }
     static bool classof(TackyKind k) { return k == TackyKind::CopyToOffset; }
 };
+
+} // namespace cc::tacky

@@ -4,6 +4,9 @@
 #include <iostream>
 #include <memory>
 
+namespace cc::ast
+{
+
 class UnaryExpr : public Expression
 {
   public:
@@ -31,3 +34,5 @@ class UnaryExpr : public Expression
         out << ")";
     }
 };
+
+} // namespace cc::ast

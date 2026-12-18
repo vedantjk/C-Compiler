@@ -1,5 +1,10 @@
 #include "ABI.h"
 
+namespace cc::codegen
+{
+using namespace cc::types;
+using namespace cc::tacky;
+
 // Append the scalar leaves of `type` (each is `<double?, byteOffset>`) placed at
 // the given base offset. Each scalar lies wholly within one eightbyte because of
 // natural alignment, so only its starting offset matters.
@@ -159,7 +164,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
 
     for (auto &instr : instrs)
     {
-        if (auto *m = dynamic_cast<MoveInstruction *>(instr.get()))
+        if (auto *m = dyn_cast<MoveInstruction>(instr.get()))
         {
             const int b = bytesOf(m->type);
             if (m->type == AssemblyType::DOUBLE && isMemory(*m->src) && isMemory(*m->dst))
@@ -184,7 +189,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
                 rewritten.push_back(std::move(instr));
             }
         }
-        else if (auto *m = dynamic_cast<MoveSXInstruction *>(instr.get()))
+        else if (auto *m = dyn_cast<MoveSXInstruction>(instr.get()))
         {
             // movsx needs a non-immediate source and a register destination.
             const AssemblyType st = m->srcType, dt = m->dstType;
@@ -209,7 +214,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
                     std::make_unique<MoveSXInstruction>(std::move(src), std::move(dst), st, dt));
             }
         }
-        else if (auto *m = dynamic_cast<MoveZeroExtendInstruction *>(instr.get()))
+        else if (auto *m = dyn_cast<MoveZeroExtendInstruction>(instr.get()))
         {
             const AssemblyType st = m->srcType, dt = m->dstType;
             auto src = std::move(m->src);
@@ -252,15 +257,14 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
                 {
                     // Register destination: the 32-bit mov clears its upper half, but
                     // the suffix must match, so use the destination's 4-byte form.
-                    if (auto *r = dynamic_cast<Register *>(dst.get()))
+                    if (auto *r = dyn_cast<Register>(dst.get()))
                         dst = reg(r->name, 4);
                     rewritten.push_back(std::make_unique<MoveInstruction>(
                         std::move(src), std::move(dst), AssemblyType::LONGWORD));
                 }
             }
         }
-        else if (auto *m = dynamic_cast<IDivInstruction *>(instr.get());
-                 m && isImmediate(*m->operand))
+        else if (auto *m = dyn_cast<IDivInstruction>(instr.get()); m && isImmediate(*m->operand))
         {
             const int b = bytesOf(m->type);
             m->scratchRegisterInstruction = std::make_unique<MoveInstruction>(
@@ -268,8 +272,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
             m->operand = reg(RegisterName::R10, b);
             rewritten.push_back(std::move(instr));
         }
-        else if (auto *m = dynamic_cast<DivInstruction *>(instr.get());
-                 m && isImmediate(*m->operand))
+        else if (auto *m = dyn_cast<DivInstruction>(instr.get()); m && isImmediate(*m->operand))
         {
             // div, like idiv, can't take an immediate divisor: stage it in R10.
             const int b = bytesOf(m->type);
@@ -278,7 +281,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
             m->operand = reg(RegisterName::R10, b);
             rewritten.push_back(std::move(instr));
         }
-        else if (auto *m = dynamic_cast<BinaryInstruction *>(instr.get()))
+        else if (auto *m = dyn_cast<BinaryInstruction>(instr.get()))
         {
             const int b = bytesOf(m->type);
             if (m->type == AssemblyType::DOUBLE)
@@ -340,7 +343,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
             }
             rewritten.push_back(std::move(instr));
         }
-        else if (auto *m = dynamic_cast<CmpInstruction *>(instr.get()))
+        else if (auto *m = dyn_cast<CmpInstruction>(instr.get()))
         {
             // The two operands may each need staging, so emit the moves directly
             // (one preStackFix slot can't hold both). `a` can't be a 64-bit
@@ -372,7 +375,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
             }
             rewritten.push_back(std::move(instr));
         }
-        else if (auto *m = dynamic_cast<CVTSI2SD *>(instr.get()))
+        else if (auto *m = dyn_cast<CVTSI2SD>(instr.get()))
         {
             // Source can be reg/mem but not an immediate; destination must be an
             // XMM register. (type is the integer source's width.)
@@ -396,7 +399,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
                 rewritten.push_back(std::move(instr));
             }
         }
-        else if (auto *m = dynamic_cast<CVTTSD2SI *>(instr.get()))
+        else if (auto *m = dyn_cast<CVTTSD2SI>(instr.get()))
         {
             // Destination must be a GP register. (type is the integer dest width.)
             const int b = bytesOf(m->type);
@@ -413,7 +416,7 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
                 rewritten.push_back(std::move(instr));
             }
         }
-        else if (auto *m = dynamic_cast<PushInstruction *>(instr.get()); m && isXmmReg(*m->a))
+        else if (auto *m = dyn_cast<PushInstruction>(instr.get()); m && isXmmReg(*m->a))
         {
             // pushq can't take an XMM register: make room and store it with movsd.
             rewritten.push_back(std::make_unique<BinaryInstruction>(
@@ -423,15 +426,14 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
                 std::move(m->a), std::make_unique<Memory>(RegisterName::SP, 0),
                 AssemblyType::DOUBLE));
         }
-        else if (auto *m = dynamic_cast<PushInstruction *>(instr.get());
-                 m && isLargeImmediate(*m->a))
+        else if (auto *m = dyn_cast<PushInstruction>(instr.get()); m && isLargeImmediate(*m->a))
         {
             // pushq takes a register/memory/32-bit-immediate, not a 64-bit one.
             rewritten.push_back(std::make_unique<MoveInstruction>(
                 std::move(m->a), reg(RegisterName::R10, 8), AssemblyType::QUADWORD));
             rewritten.push_back(std::make_unique<PushInstruction>(reg(RegisterName::R10, 8)));
         }
-        else if (auto *m = dynamic_cast<LeaInstruction *>(instr.get()))
+        else if (auto *m = dyn_cast<LeaInstruction>(instr.get()))
         {
             auto src = std::move(m->src);
             auto dst = std::move(m->dst);
@@ -458,27 +460,24 @@ void SysVx86_64ABI::legalize(std::vector<std::unique_ptr<Instruction>> &instrs) 
 }
 
 // --- helpers used only by legalize() ------------------------------------
-bool SysVx86_64ABI::isImmediate(const Operand &op)
-{
-    return dynamic_cast<const Immediate *>(&op) != nullptr;
-}
+bool SysVx86_64ABI::isImmediate(const Operand &op) { return dyn_cast<Immediate>(&op) != nullptr; }
 
-bool SysVx86_64ABI::isData(const Operand &op) { return dynamic_cast<const Data *>(&op) != nullptr; }
+bool SysVx86_64ABI::isData(const Operand &op) { return dyn_cast<Data>(&op) != nullptr; }
 
 bool SysVx86_64ABI::isMemory(const Operand &op)
 {
-    return dynamic_cast<const Memory *>(&op) != nullptr || isData(op);
+    return dyn_cast<Memory>(&op) != nullptr || isData(op);
 }
 
 bool SysVx86_64ABI::isXmmReg(const Operand &op)
 {
-    auto *r = dynamic_cast<const Register *>(&op);
+    auto *r = dyn_cast<Register>(&op);
     return r && isXmm(r->name);
 }
 
 bool SysVx86_64ABI::isLargeImmediate(const Operand &op)
 {
-    auto *i = dynamic_cast<const Immediate *>(&op);
+    auto *i = dyn_cast<Immediate>(&op);
     return i && (i->value > 2147483647LL || i->value < -2147483648LL);
 }
 
@@ -489,9 +488,9 @@ std::unique_ptr<Register> SysVx86_64ABI::reg(RegisterName n, int bytes)
 
 std::unique_ptr<Operand> SysVx86_64ABI::cloneMemory(const Operand *op)
 {
-    if (auto *d = dynamic_cast<const Data *>(op))
+    if (auto *d = dyn_cast<Data>(op))
         return std::make_unique<Data>(*d);
-    if (auto *m = dynamic_cast<const Memory *>(op))
+    if (auto *m = dyn_cast<Memory>(op))
         return std::make_unique<Memory>(*m);
     return nullptr;
 }
@@ -503,3 +502,5 @@ int SysVx86_64ABI::bytesOf(AssemblyType t)
         return 1;
     return (t == AssemblyType::QUADWORD || t == AssemblyType::DOUBLE) ? 8 : 4;
 }
+
+} // namespace cc::codegen

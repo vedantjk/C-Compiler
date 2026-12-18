@@ -6,6 +6,9 @@
 #include <memory>
 #include <ostream>
 
+namespace cc::ast
+{
+
 class ForStmt : public Statement
 {
   public:
@@ -52,3 +55,5 @@ class ForStmt : public Statement
         out << "}";
     }
 };
+
+} // namespace cc::ast

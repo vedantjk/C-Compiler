@@ -14,6 +14,9 @@
 #include <ostream>
 #include <variant>
 
+namespace cc::codegen
+{
+
 class codegenASTPrinter
 {
     std::ostream &out;
@@ -65,8 +68,8 @@ class codegenASTPrinter
         // All-zero objects (uninitialized statics, fully-padded arrays) go in .bss
         // as a single .zero; anything with a non-zero entry goes in .data.
         const bool allZero =
-            std::all_of(node.inits.begin(), node.inits.end(),
-                        [](const StaticInit &si) { return si.kind == StaticInit::Kind::Zero; });
+            std::all_of(node.inits.begin(), node.inits.end(), [](const types::StaticInit &si)
+                        { return si.kind == types::StaticInit::Kind::Zero; });
 
         if (allZero)
             wr.emitBssSection(out);
@@ -78,30 +81,30 @@ class codegenASTPrinter
         {
             switch (si.kind)
             {
-            case StaticInit::Kind::Char:
+            case types::StaticInit::Kind::Char:
                 wr.emitInitByte(out, si.intVal);
                 break;
-            case StaticInit::Kind::Int:
+            case types::StaticInit::Kind::Int:
                 wr.emitInitInt(out, si.intVal);
                 break;
-            case StaticInit::Kind::Long:
+            case types::StaticInit::Kind::Long:
                 wr.emitInitLong(out, si.intVal);
                 break;
-            case StaticInit::Kind::Double:
+            case types::StaticInit::Kind::Double:
                 // 17 significant digits round-trip an IEEE double exactly through gas.
                 wr.emitInitDouble(out, si.dblVal);
                 break;
-            case StaticInit::Kind::Zero:
+            case types::StaticInit::Kind::Zero:
                 wr.emitInitZero(out, si.zeroBytes);
                 break;
-            case StaticInit::Kind::String:
+            case types::StaticInit::Kind::String:
                 // .asciz appends a null terminator; .ascii does not.
                 wr.emitInitString(out, gasStringBody(si.strVal), si.strNull);
                 break;
-            case StaticInit::Kind::PointerString:
+            case types::StaticInit::Kind::PointerString:
                 // Should have been rewritten to PointerLabel in TACKY.
                 throw std::runtime_error("unresolved PointerString static initializer");
-            case StaticInit::Kind::PointerLabel:
+            case types::StaticInit::Kind::PointerLabel:
                 wr.emitInitPointerLabel(out, si.strVal, si.intVal);
                 break;
             }
@@ -137,7 +140,7 @@ class codegenASTPrinter
         }
         for (const auto &child : node.instructions)
         {
-            if (auto *p = dynamic_cast<Label *>(child.get()); p == nullptr)
+            if (!isa<Label>(child.get()))
                 out << "    ";
             dispatch(*child);
             out << std::endl;
@@ -146,21 +149,20 @@ class codegenASTPrinter
 
     void dispatch(const codegenASTNode &node) const
     {
-        if (auto *p = dynamic_cast<const codegenProgram *>(&node))
+        switch (node.getKind())
         {
-            visit(*p);
-        }
-        else if (auto *p = dynamic_cast<const codegenFunction *>(&node))
-        {
-            visit(*p);
-        }
-        else if (auto *p = dynamic_cast<const codegenStaticVariable *>(&node))
-        {
-            visit(*p);
-        }
-        else if (auto *p = dynamic_cast<const codegenStaticConstant *>(&node))
-        {
-            visit(*p);
+        case CodegenNodeKind::Program:
+            visit(*cast<codegenProgram>(&node));
+            break;
+        case CodegenNodeKind::Function:
+            visit(*cast<codegenFunction>(&node));
+            break;
+        case CodegenNodeKind::StaticVariable:
+            visit(*cast<codegenStaticVariable>(&node));
+            break;
+        case CodegenNodeKind::StaticConstant:
+            visit(*cast<codegenStaticConstant>(&node));
+            break;
         }
     }
 
@@ -320,7 +322,7 @@ class codegenASTPrinter
     {
         out << "set" << condCodeToString(node.condCode) << "    ";
         // setcc writes a single byte: a register operand must use its byte sub-register.
-        if (auto *r = dynamic_cast<const Register *>(node.a.get()))
+        if (auto *r = dyn_cast<Register>(node.a.get()))
             out << wr.reg(r->name, 1);
         else
             dispatch(*node.a);
@@ -552,3 +554,5 @@ class codegenASTPrinter
 
     void print(const codegenProgram &node) const { dispatch(node); }
 };
+
+} // namespace cc::codegen

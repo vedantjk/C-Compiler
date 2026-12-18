@@ -9,16 +9,19 @@
 #include <optional>
 #include <string>
 
+namespace cc::ast
+{
+
 class VarDecl : public TopLevelNode
 {
   public:
     std::string name;
-    std::shared_ptr<Type> type;
+    std::shared_ptr<types::Type> type;
     std::unique_ptr<Expression> initialization;
     bool global;
     std::optional<StorageClass> storageClass;
 
-    VarDecl(int line_, int col_, std::string name_, std::shared_ptr<Type> type_,
+    VarDecl(int line_, int col_, std::string name_, std::shared_ptr<types::Type> type_,
             std::unique_ptr<Expression> initialization_, bool global = false,
             std::optional<StorageClass> storageClass_ = std::nullopt)
         : TopLevelNode(NodeKind::VarDecl, line_, col_), name(name_), type(type_),
@@ -41,3 +44,5 @@ class VarDecl : public TopLevelNode
         }
     }
 };
+
+} // namespace cc::ast

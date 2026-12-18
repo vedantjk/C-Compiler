@@ -6,6 +6,9 @@
 #include <memory>
 #include <vector>
 
+namespace cc::ast
+{
+
 class Program : public ASTNode
 {
   public:
@@ -27,3 +30,5 @@ class Program : public ASTNode
         }
     }
 };
+
+} // namespace cc::ast

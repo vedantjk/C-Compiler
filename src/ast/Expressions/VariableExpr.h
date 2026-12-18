@@ -3,6 +3,9 @@
 #include "./Expressions.h"
 #include <ostream>
 
+namespace cc::ast
+{
+
 class VariableExpr : public Expression
 {
   public:
@@ -17,3 +20,5 @@ class VariableExpr : public Expression
 
     void print(std::ostream &out, int /*tab*/) const override { out << name; }
 };
+
+} // namespace cc::ast

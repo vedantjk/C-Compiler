@@ -7,6 +7,9 @@
 #include <variant>
 #include <vector>
 
+namespace cc::ast
+{
+
 class DeclareStmt : public Statement
 {
   public:
@@ -45,3 +48,5 @@ class DeclareStmt : public Statement
         }
     }
 };
+
+} // namespace cc::ast

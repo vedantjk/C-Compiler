@@ -1,5 +1,11 @@
 #include "SemanticAnalyzer.h"
 
+namespace cc::sema
+{
+using namespace cc::types;
+using namespace cc::ast;
+using namespace cc::diag;
+
 // ------------------------------------------------------------------ //
 // Initializer normalization (C89 3.5.7 brace elision).
 //
@@ -30,7 +36,7 @@ bool SemanticAnalyzer::consumeSubobject(const std::shared_ptr<Type> &subT,
     {
         // char s[] = {"hi"}: a lone string literal in redundant braces
         // fills a 1D char array — strip the braces.
-        if (const auto arr = std::dynamic_pointer_cast<ArrayType>(subT))
+        if (const auto arr = dyn_pointer_cast<ArrayType>(subT))
         {
             if (isCharacter(arr->getInner()) && sub->elements.size() == 1 &&
                 isa<StringLiterals>(sub->elements[0].get()))
@@ -52,7 +58,7 @@ bool SemanticAnalyzer::consumeSubobject(const std::shared_ptr<Type> &subT,
         return true;
     }
 
-    if (const auto arr = std::dynamic_pointer_cast<ArrayType>(subT))
+    if (const auto arr = dyn_pointer_cast<ArrayType>(subT))
     {
         // A string literal fills a 1D character array whole (plain or
         // braced; braces were stripped above).
@@ -113,7 +119,7 @@ SemanticAnalyzer::consumeAggregateFromCursor(const std::shared_ptr<Type> &aggT,
                                              std::vector<std::unique_ptr<Expression>> &elements,
                                              size_t &idx, int line, int col)
 {
-    auto arr = std::dynamic_pointer_cast<ArrayType>(aggT);
+    auto arr = dyn_pointer_cast<ArrayType>(aggT);
     const StructLayout *layout = arr ? nullptr : structLayoutOf(aggT);
     const bool unbounded = arr && arr->isIncomplete();
     const size_t limit = unbounded ? 0 : arr ? arr->getSize() : layout->members.size();
@@ -145,7 +151,7 @@ SemanticAnalyzer::normalizeBraced(const std::shared_ptr<Type> &targetType,
 {
     // char s[4] = {"hi"}: a single string literal fills a 1D char array
     // whole — return the string itself.
-    if (const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType))
+    if (const auto arr = dyn_pointer_cast<ArrayType>(targetType))
     {
         if (isCharacter(arr->getInner()) && elements.size() == 1 &&
             isa<StringLiterals>(elements[0].get()))
@@ -232,7 +238,7 @@ void SemanticAnalyzer::checkInitializer(const std::shared_ptr<Type> &targetType,
             initList->resolvedType = targetType;
             return;
         }
-        if (const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType))
+        if (const auto arr = dyn_pointer_cast<ArrayType>(targetType))
         {
             if (initList->elements.size() > arr->getSize())
             {
@@ -251,7 +257,7 @@ void SemanticAnalyzer::checkInitializer(const std::shared_ptr<Type> &targetType,
     }
 
     // A single scalar initializer for this (sub-)object.
-    if (const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType))
+    if (const auto arr = dyn_pointer_cast<ArrayType>(targetType))
     {
         // The only non-brace initializer an array accepts is a string
         // literal initializing a character array.
@@ -261,7 +267,7 @@ void SemanticAnalyzer::checkInitializer(const std::shared_ptr<Type> &targetType,
             // init->resolvedType is char[chars+1] (counting the null). The
             // null may be dropped on an exact fit, so it's the character
             // count that must not exceed the array length.
-            const auto strArr = std::dynamic_pointer_cast<ArrayType>(init->resolvedType);
+            const auto strArr = dyn_pointer_cast<ArrayType>(init->resolvedType);
             if (strArr && strArr->getSize() - 1 > arr->getSize())
                 error(line, col, "string literal too long for " + targetType->toString() + ".");
             return;
@@ -303,7 +309,7 @@ void SemanticAnalyzer::buildStaticInits(const std::shared_ptr<Type> &targetType,
 {
     if (const auto *initList = dyn_cast<InitExpr>(init))
     {
-        if (const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType))
+        if (const auto arr = dyn_pointer_cast<ArrayType>(targetType))
         {
             const auto elem = arr->getInner();
             for (const auto &element : initList->elements)
@@ -336,7 +342,7 @@ void SemanticAnalyzer::buildStaticInits(const std::shared_ptr<Type> &targetType,
     // a zero tail (which carries the null terminator when there is room for it).
     if (const auto *s = dyn_cast<StringLiterals>(init))
     {
-        if (const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType))
+        if (const auto arr = dyn_pointer_cast<ArrayType>(targetType))
         {
             const std::string bytes = decodeStringLiteral(s->literal);
             out.push_back(StaticInit::str(bytes, /*nullTerminated=*/false));
@@ -351,7 +357,7 @@ void SemanticAnalyzer::buildStaticInits(const std::shared_ptr<Type> &targetType,
     // analyzer; store a pointer to the interned string (TACKY assigns the label
     // and emits the backing bytes).
     if (const auto *u = dyn_cast<UnaryExpr>(init);
-        u && u->op == "&" && std::dynamic_pointer_cast<PointerType>(targetType))
+        u && u->op == "&" && dyn_pointer_cast<PointerType>(targetType))
     {
         if (const auto *s = dyn_cast<StringLiterals>(u->operand.get()))
         {
@@ -412,7 +418,7 @@ void SemanticAnalyzer::buildStaticInits(const std::shared_ptr<Type> &targetType,
 // (having reported) when the type or initializer is invalid.
 bool SemanticAnalyzer::deduceUnsizedArrayInit(VarDecl &variable)
 {
-    auto arr = std::dynamic_pointer_cast<ArrayType>(variable.type);
+    auto arr = dyn_pointer_cast<ArrayType>(variable.type);
     const auto elem = arr->getInner();
 
     // The element type must be complete: `int m[][] = ...` (element int[])
@@ -486,3 +492,5 @@ bool SemanticAnalyzer::deduceUnsizedArrayInit(VarDecl &variable)
               " with a scalar initializer.");
     return false;
 }
+
+} // namespace cc::sema

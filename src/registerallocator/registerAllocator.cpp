@@ -1,5 +1,9 @@
 #include "registerAllocator.h"
 
+namespace cc::regalloc
+{
+using namespace cc::codegen;
+
 // Build a base graph: one node per allocatable hardware register, fully connected.
 // Every register interferes with every other (no two physical registers can share a
 // color), so the hardware registers form a clique. Their spill cost is infinite so the
@@ -79,14 +83,14 @@ void RegisterAllocator::addFunctionPseudos(codegenFunction &fn)
 
     std::unordered_set<std::string> aliased;
     for (auto &instr : fn.instructions)
-        if (auto *lea = dynamic_cast<LeaInstruction *>(instr.get()))
-            if (auto *p = dynamic_cast<PseudoRegister *>(lea->src.get()))
+        if (auto *lea = dyn_cast<LeaInstruction>(instr.get()))
+            if (auto *p = dyn_cast<PseudoRegister>(lea->src.get()))
                 aliased.insert(p->name);
 
     std::unordered_set<std::string> seen;
     auto consider = [&](std::unique_ptr<Operand> &slot)
     {
-        auto *p = dynamic_cast<PseudoRegister *>(slot.get());
+        auto *p = dyn_cast<PseudoRegister>(slot.get());
         if (!p || p->isStatic || aliased.count(p->name) || !seen.insert(p->name).second)
             return;
         auto &nodes = (p->type == AssemblyType::DOUBLE) ? sseNodes : geNodes;
@@ -103,23 +107,20 @@ std::string RegisterAllocator::regKeyName(RegisterName r)
 
 std::string RegisterAllocator::keyOf(const Operand &op)
 {
-    if (auto *r = dynamic_cast<const Register *>(&op))
+    if (auto *r = dyn_cast<Register>(&op))
         return regKeyName(r->name);
-    if (auto *p = dynamic_cast<const PseudoRegister *>(&op))
+    if (auto *p = dyn_cast<PseudoRegister>(&op))
         return "p:" + p->name;
     return {};
 }
 
-bool RegisterAllocator::isPseudo(const Operand &op)
-{
-    return dynamic_cast<const PseudoRegister *>(&op);
-}
+bool RegisterAllocator::isPseudo(const Operand &op) { return dyn_cast<PseudoRegister>(&op); }
 
 bool RegisterAllocator::isSSE(const Operand &op)
 {
-    if (auto *r = dynamic_cast<const Register *>(&op))
+    if (auto *r = dyn_cast<Register>(&op))
         return isXmm(r->name);
-    if (auto *p = dynamic_cast<const PseudoRegister *>(&op))
+    if (auto *p = dyn_cast<PseudoRegister>(&op))
         return p->type == AssemblyType::DOUBLE;
     return false;
 }
@@ -128,7 +129,7 @@ bool RegisterAllocator::isSSE(const Operand &op)
 // memory operand reads its base; immediates and data read nothing.
 void RegisterAllocator::addUse(const Operand &op, RegSet &uses)
 {
-    if (auto *m = dynamic_cast<const Memory *>(&op))
+    if (auto *m = dyn_cast<Memory>(&op))
         uses.insert(regKeyName(m->reg));
     else if (const std::string k = keyOf(op); !k.empty())
         uses.insert(k);
@@ -159,7 +160,7 @@ void RegisterAllocator::useDef(Instruction &instr, RegSet &uses, RegSet &defs)
     auto use = [&](const Operand &op) { addUse(op, uses); };
     auto def = [&](const Operand &op)
     {
-        if (auto *m = dynamic_cast<const Memory *>(&op))
+        if (auto *m = dyn_cast<Memory>(&op))
             uses.insert(regKeyName(m->reg));
         else if (const std::string k = keyOf(op); !k.empty())
             defs.insert(k);
@@ -375,7 +376,7 @@ void RegisterAllocator::addInterferenceEdges(cfg::CFG<Instruction> &graph,
             RegSet uses, defs;
             useDef(instr, uses, defs);
             std::string movSrc;
-            if (auto *m = dynamic_cast<MoveInstruction *>(&instr))
+            if (auto *m = dyn_cast<MoveInstruction>(&instr))
                 movSrc = keyOf(*m->src);
             for (const auto &d : defs)
                 for (const auto &l : live)
@@ -566,7 +567,7 @@ RegisterAllocator::CoalesceMap RegisterAllocator::coalesce(cfg::CFG<Instruction>
     for (auto &block : graph.blocks)
         for (auto &instr : block.instructions)
         {
-            auto *m = dynamic_cast<MoveInstruction *>(instr.get());
+            auto *m = dyn_cast<MoveInstruction>(instr.get());
             if (!m)
                 continue;
             const std::string srcKey = findRep(coalesced, keyOf(*m->src));
@@ -614,7 +615,7 @@ void RegisterAllocator::rewriteCoalesced(codegenFunction &fn, const CoalesceMap 
 {
     auto rewriteSlot = [&](std::unique_ptr<Operand> &slot, int bytes)
     {
-        auto *p = dynamic_cast<PseudoRegister *>(slot.get());
+        auto *p = dyn_cast<PseudoRegister>(slot.get());
         if (!p)
             return;
         const std::string key = "p:" + p->name;
@@ -634,8 +635,7 @@ void RegisterAllocator::rewriteCoalesced(codegenFunction &fn, const CoalesceMap 
     out.reserve(fn.instructions.size());
     for (auto &instr : fn.instructions)
     {
-        if (auto *m = dynamic_cast<MoveInstruction *>(instr.get());
-            m && sameRegister(*m->src, *m->dst))
+        if (auto *m = dyn_cast<MoveInstruction>(instr.get()); m && sameRegister(*m->src, *m->dst))
             continue;
         out.push_back(std::move(instr));
     }
@@ -646,11 +646,11 @@ void RegisterAllocator::rewriteCoalesced(codegenFunction &fn, const CoalesceMap 
 // pseudo. Used to drop coalesced self-moves; width differences don't matter here.
 bool RegisterAllocator::sameRegister(const Operand &a, const Operand &b)
 {
-    if (auto *ra = dynamic_cast<const Register *>(&a))
-        if (auto *rb = dynamic_cast<const Register *>(&b))
+    if (auto *ra = dyn_cast<Register>(&a))
+        if (auto *rb = dyn_cast<Register>(&b))
             return ra->name == rb->name;
-    if (auto *pa = dynamic_cast<const PseudoRegister *>(&a))
-        if (auto *pb = dynamic_cast<const PseudoRegister *>(&b))
+    if (auto *pa = dyn_cast<PseudoRegister>(&a))
+        if (auto *pb = dyn_cast<PseudoRegister>(&b))
             return pa->name == pb->name;
     return false;
 }
@@ -675,7 +675,7 @@ bool RegisterAllocator::isCalleeSavedReg(RegisterName r)
 
 bool RegisterAllocator::isCalleeSavedHardReg(const Operand &op)
 {
-    auto *r = dynamic_cast<const Register *>(&op);
+    auto *r = dyn_cast<Register>(&op);
     return r && isCalleeSavedReg(r->name);
 }
 
@@ -769,10 +769,10 @@ void RegisterAllocator::createRegisterMap(const std::vector<std::shared_ptr<Node
 {
     std::unordered_map<int, RegisterName> colorToReg;
     for (const auto &nd : nodes)
-        if (auto *r = dynamic_cast<const Register *>(nd->id.get()); r && nd->color != -1)
+        if (auto *r = dyn_cast<Register>(nd->id.get()); r && nd->color != -1)
             colorToReg[nd->color] = r->name;
     for (const auto &nd : nodes)
-        if (auto *p = dynamic_cast<const PseudoRegister *>(nd->id.get()); p && nd->color != -1)
+        if (auto *p = dyn_cast<PseudoRegister>(nd->id.get()); p && nd->color != -1)
             if (auto it = colorToReg.find(nd->color); it != colorToReg.end())
                 regMap[p->name] = it->second;
 }
@@ -815,7 +815,7 @@ void RegisterAllocator::rewritePseudos(codegenFunction &fn,
     // this; a register encodes its width in the name).
     auto assign = [&](std::unique_ptr<Operand> &slot, int bytes)
     {
-        auto *p = dynamic_cast<PseudoRegister *>(slot.get());
+        auto *p = dyn_cast<PseudoRegister>(slot.get());
         if (!p)
             return;
         if (auto it = regMap.find(p->name); it != regMap.end())
@@ -839,14 +839,14 @@ void RegisterAllocator::rewritePseudos(codegenFunction &fn,
 
     for (auto &instr : fn.instructions)
     {
-        if (auto *m = dynamic_cast<MoveInstruction *>(instr.get()))
+        if (auto *m = dyn_cast<MoveInstruction>(instr.get()))
         {
-            auto *s = dynamic_cast<Register *>(m->src.get());
-            auto *d = dynamic_cast<Register *>(m->dst.get());
+            auto *s = dyn_cast<Register>(m->src.get());
+            auto *d = dyn_cast<Register>(m->dst.get());
             if (s && d && s->name == d->name)
                 continue; // coalesced move: source and destination share a register
         }
-        if (dynamic_cast<ReturnInstruction *>(instr.get()))
+        if (dyn_cast<ReturnInstruction>(instr.get()))
         {
             for (auto rit = callee.rbegin(); rit != callee.rend(); ++rit)
                 out.push_back(
@@ -895,6 +895,8 @@ void RegisterAllocator::buildFunctionGraph(codegenFunction &fn)
 void RegisterAllocator::buildGraph(codegenProgram &program)
 {
     for (auto &node : program.nodes)
-        if (auto *fn = dynamic_cast<codegenFunction *>(node.get()))
+        if (auto *fn = dyn_cast<codegenFunction>(node.get()))
             buildFunctionGraph(*fn);
 }
+
+} // namespace cc::regalloc

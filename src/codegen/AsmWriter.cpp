@@ -1,5 +1,8 @@
 #include "AsmWriter.h"
 
+namespace cc::codegen
+{
+
 // ---- operand tokens ----------------------------------------------------
 std::string SysVAsmWriter::reg(RegisterName name, int bytes) const
 {
@@ -293,3 +296,5 @@ void SysVAsmWriter::emitFileEpilogue(std::ostream &out) const
     // Mark the stack non-executable (required for clean SysV/ELF output).
     out << "    .section .note.GNU-stack,\"\",@progbits\n";
 }
+
+} // namespace cc::codegen

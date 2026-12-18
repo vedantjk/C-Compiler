@@ -105,8 +105,18 @@ class TempFileGuard
     std::string path_;
 };
 
-static int run(const DriverOptions &opts)
+static int run(const cc::driver::DriverOptions &opts)
 {
+    using namespace cc;
+    using namespace cc::ast;
+    using namespace cc::codegen;
+    using namespace cc::driver;
+    using namespace cc::lexer;
+    using namespace cc::parser;
+    using namespace cc::sema;
+    using namespace cc::tacky;
+    using namespace cc::types;
+
     const std::string &inputSourcePath = opts.inputPath;
 
     std::ifstream inputFile(inputSourcePath);
@@ -122,7 +132,7 @@ static int run(const DriverOptions &opts)
     std::ostringstream preprocessed;
     spliceIncludes(buffer.str(), dirOf(inputSourcePath), opts.includeDirs, preprocessed, 0);
 
-    Diagnostic::DiagnosticEngine diagnosticEngine{inputSourcePath, preprocessed.str()};
+    diag::DiagnosticEngine diagnosticEngine{inputSourcePath, preprocessed.str()};
     Lexer lexer{preprocessed.str(), diagnosticEngine};
     auto tokens = lexer.generateTokens();
 
@@ -159,7 +169,7 @@ static int run(const DriverOptions &opts)
 
     // Validate and every later stage needs the prelude + semantic analysis.
     {
-        Diagnostic::DiagnosticEngine preludeDiag{"<prelude>"};
+        diag::DiagnosticEngine preludeDiag{"<prelude>"};
         Lexer preludeLexer{PRELUDE_SOURCE, preludeDiag};
         Parser preludeParser{preludeLexer.generateTokens(), preludeDiag};
         auto preludeProgram = preludeParser.ParseProgram();
@@ -272,10 +282,10 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i)
         args.emplace_back(argv[i]);
 
-    const DriverParseResult parsed = parseDriverArgs(args);
+    const cc::driver::DriverParseResult parsed = cc::driver::parseDriverArgs(args);
     if (parsed.showHelp)
     {
-        std::cout << driverUsage();
+        std::cout << cc::driver::driverUsage();
         return 0;
     }
     if (!parsed.ok())

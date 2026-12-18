@@ -3,6 +3,9 @@
 #include "./Expressions.h"
 #include <memory>
 
+namespace cc::ast
+{
+
 class BinaryExpr : public Expression
 {
   public:
@@ -28,3 +31,5 @@ class BinaryExpr : public Expression
         out << ")";
     }
 };
+
+} // namespace cc::ast

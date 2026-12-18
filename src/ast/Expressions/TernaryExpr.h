@@ -1,6 +1,9 @@
 #pragma once
 
 #include "Expressions.h"
+
+namespace cc::ast
+{
 class TernaryExpr : public Expression
 {
   public:
@@ -28,3 +31,5 @@ class TernaryExpr : public Expression
         out << " )";
     }
 };
+
+} // namespace cc::ast

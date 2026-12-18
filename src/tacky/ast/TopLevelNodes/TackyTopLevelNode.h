@@ -1,8 +1,14 @@
 #pragma once
 #include "../ASTNodes/TackyASTNode.h"
 
+namespace cc::tacky
+{
+
 class TackyTopLevelNode : public TackyASTNode
 {
   public:
-    TackyTopLevelNode(const int line_, const int col_) : TackyASTNode(line_, col_) {};
+    TackyTopLevelNode(TackyNodeKind k, const int line_, const int col_)
+        : TackyASTNode(k, line_, col_) {};
 };
+
+} // namespace cc::tacky

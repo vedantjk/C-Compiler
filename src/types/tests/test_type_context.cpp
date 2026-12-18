@@ -5,6 +5,9 @@
 #include <iostream>
 #include <memory>
 
+using namespace cc::types;
+using namespace cc::codegen;
+
 static void testContextIsolation()
 {
     TypeContext ctxA;

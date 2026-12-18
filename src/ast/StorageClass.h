@@ -1,6 +1,9 @@
 #pragma once
 #include <string>
 
+namespace cc::ast
+{
+
 enum class StorageClass
 {
     Static,
@@ -18,3 +21,5 @@ inline std::string toString(const StorageClass sc)
     }
     return "";
 }
+
+} // namespace cc::ast

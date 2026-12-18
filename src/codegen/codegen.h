@@ -15,14 +15,17 @@
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
+
+namespace cc::codegen
+{
 class codegenDriver
 {
     const ABI &abi_;
-    const TypeContext &typeCtx_;
+    const types::TypeContext &typeCtx_;
 
     StructABI classifyStruct(const std::string &tag) const
     {
-        return ::classifyStruct(tag, typeCtx_);
+        return codegen::classifyStruct(tag, typeCtx_);
     }
 
     // Per-name object facts recovered from self-typed operands at the start of the
@@ -48,64 +51,66 @@ class codegenDriver
     std::string internDouble(double value, int alignment);
 
   public:
-    codegenDriver(const ABI &abi, const TypeContext &typeCtx) : abi_(abi), typeCtx_(typeCtx) {}
+    codegenDriver(const ABI &abi, const types::TypeContext &typeCtx) : abi_(abi), typeCtx_(typeCtx)
+    {
+    }
 
     static bool isImmediate(const Operand &op);
 
     // Assembly width of a TACKY value: char -> 1-byte, long/pointer -> 8-byte
     // quadword, double -> SSE, else 4-byte longword.
-    static AssemblyType toAssemblyType(const ConstantType t);
-    static AssemblyType assemblyTypeOf(const TackyVal &v);
+    static AssemblyType toAssemblyType(const tacky::ConstantType t);
+    static AssemblyType assemblyTypeOf(const tacky::TackyVal &v);
     // Register width that matches an assembly type. Quadword and double are both
     // 8 bytes; longword is 4; byte is 1.
     static int bytesOf(const AssemblyType t);
 
-    std::unique_ptr<Operand> tackyValToOperand(const TackyVal &t);
+    std::unique_ptr<Operand> tackyValToOperand(const tacky::TackyVal &t);
 
-    void processTackyUnary(const TackyUnary &tackyUnary,
+    void processTackyUnary(const tacky::TackyUnary &tackyUnary,
                            std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyReturn(const TackyReturn &tackyReturn,
+    void processTackyReturn(const tacky::TackyReturn &tackyReturn,
                             std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processDivision(const TackyBinary &tackyBinary,
+    void processDivision(const tacky::TackyBinary &tackyBinary,
                          std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processRemainder(const TackyBinary &tackyBinary,
+    void processRemainder(const tacky::TackyBinary &tackyBinary,
                           std::vector<std::unique_ptr<Instruction>> &instructions);
 
     static bool isRelationalOp(const BinaryOp op);
 
     static CondCode binaryOpToCondCode(const BinaryOp op, const bool uns);
 
-    void processTackyBinary(const TackyBinary &tackyBinary,
+    void processTackyBinary(const tacky::TackyBinary &tackyBinary,
                             std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyJump(const TackyJump &tackyJump,
+    void processTackyJump(const tacky::TackyJump &tackyJump,
                           std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyJumpIfZero(const TackyJumpIfZero &tackyJIZ,
+    void processTackyJumpIfZero(const tacky::TackyJumpIfZero &tackyJIZ,
                                 std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyJumpIfNotZero(const TackyJumpIfNotZero &tackyJIZ,
+    void processTackyJumpIfNotZero(const tacky::TackyJumpIfNotZero &tackyJIZ,
                                    std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyCopy(const TackyCopy &tackyCopy,
+    void processTackyCopy(const tacky::TackyCopy &tackyCopy,
                           std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyLabel(const TackyLabel &tackyLabel,
+    void processTackyLabel(const tacky::TackyLabel &tackyLabel,
                            std::vector<std::unique_ptr<Instruction>> &instructions);
 
     // --- System V struct argument/return classification ------------------- //
 
-    // Per-function return state, set in processFunction and read by TackyReturn.
+    // Per-function return state, set in processFunction and read by tacky::TackyReturn.
     bool curReturnsStruct = false;
     StructABI curReturnABI;
     std::string curRetPtrName; // slot holding the hidden destination pointer
 
     // Slot and Arg are defined in ABI.h (ABI vocabulary shared with the driver).
 
-    Arg makeArg(const TackyVal &v);
+    Arg makeArg(const tacky::TackyVal &v);
 
     // A PseudoMem into a named aggregate, carrying the object's static-ness and struct
     // tag so the stack-slot pass can recover both placement (RIP data vs stack slot)
@@ -125,47 +130,47 @@ class codegenDriver
                            std::vector<std::unique_ptr<Instruction>> &instructions,
                            const std::string &structTag, bool isStatic);
 
-    void processTackyFunctionCall(const TackyFunctionCall &tackyFunctionCall,
+    void processTackyFunctionCall(const tacky::TackyFunctionCall &tackyFunctionCall,
                                   std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackySignExtend(const TackySignExtend &tackySignExtend,
+    void processTackySignExtend(const tacky::TackySignExtend &tackySignExtend,
                                 std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyZeroExtend(const TackyZeroExtend &tackyZeroExtend,
+    void processTackyZeroExtend(const tacky::TackyZeroExtend &tackyZeroExtend,
                                 std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyTruncate(const TackyTruncate &tackyTruncate,
+    void processTackyTruncate(const tacky::TackyTruncate &tackyTruncate,
                               std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyIntToDouble(const TackyIntToDouble &tackyIntToDouble,
+    void processTackyIntToDouble(const tacky::TackyIntToDouble &tackyIntToDouble,
                                  std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyDoubleToInt(const TackyDoubleToInt &tackyDoubleToInt,
+    void processTackyDoubleToInt(const tacky::TackyDoubleToInt &tackyDoubleToInt,
                                  std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyUIntToDouble(const TackyUIntToDouble &tackyUIntToDouble,
+    void processTackyUIntToDouble(const tacky::TackyUIntToDouble &tackyUIntToDouble,
                                   std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyDoubleToUInt(const TackyDoubleToUInt &tackyDoubleToUInt,
+    void processTackyDoubleToUInt(const tacky::TackyDoubleToUInt &tackyDoubleToUInt,
                                   std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyLoad(const TackyLoad &tackyLoad,
+    void processTackyLoad(const tacky::TackyLoad &tackyLoad,
                           std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyStore(const TackyStore &tackyStore,
+    void processTackyStore(const tacky::TackyStore &tackyStore,
                            std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyGetAddress(const TackyGetAddress &tackyGetAddress,
+    void processTackyGetAddress(const tacky::TackyGetAddress &tackyGetAddress,
                                 std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    void processTackyCopyToOffset(const TackyCopyToOffset &copy,
+    void processTackyCopyToOffset(const tacky::TackyCopyToOffset &copy,
                                   std::vector<std::unique_ptr<Instruction>> &instructions);
 
     void processTackyInstructions(
-        const std::vector<std::unique_ptr<TackyInstruction>> &tackyInstructions,
+        const std::vector<std::unique_ptr<tacky::TackyInstruction>> &tackyInstructions,
         std::vector<std::unique_ptr<Instruction>> &instructions);
 
-    std::unique_ptr<codegenFunction> processFunction(const TackyFunction &functionNode);
+    std::unique_ptr<codegenFunction> processFunction(const tacky::TackyFunction &functionNode);
 
     // The object name and self-typing fields a pseudo operand carries. Returns false
     // for non-pseudo operands (immediates, real registers, already-lowered memory).
@@ -180,7 +185,9 @@ class codegenDriver
     void removePseudos(codegenProgram &prog);
 
     std::unique_ptr<codegenStaticVariable>
-    processStaticVariable(const TackyStaticVariable &variable);
+    processStaticVariable(const tacky::TackyStaticVariable &variable);
 
-    std::unique_ptr<codegenProgram> codegen(const TackyProgram &prog);
+    std::unique_ptr<codegenProgram> codegen(const tacky::TackyProgram &prog);
 };
+
+} // namespace cc::codegen

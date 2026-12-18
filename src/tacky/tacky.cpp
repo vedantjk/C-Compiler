@@ -1,42 +1,47 @@
 #include "tacky.h"
 
+namespace cc::tacky
+{
+using namespace cc::types;
+using namespace cc::ast;
+using namespace cc::sema;
+
 ConstantType TackyDriver::returnConstantType(const std::shared_ptr<Type> &literalType)
 {
-    if (std::dynamic_pointer_cast<UnsignedLongType>(literalType))
+    if (dyn_pointer_cast<UnsignedLongType>(literalType))
         return ConstantType::ULONG;
-    if (std::dynamic_pointer_cast<UnsignedIntType>(literalType))
+    if (dyn_pointer_cast<UnsignedIntType>(literalType))
         return ConstantType::UINT;
-    if (std::dynamic_pointer_cast<LongType>(literalType))
+    if (dyn_pointer_cast<LongType>(literalType))
         return ConstantType::LONG;
-    if (std::dynamic_pointer_cast<DoubleType>(literalType))
+    if (dyn_pointer_cast<DoubleType>(literalType))
         return ConstantType::DOUBLE;
-    if (std::dynamic_pointer_cast<PointerType>(literalType))
+    if (dyn_pointer_cast<PointerType>(literalType))
         return ConstantType::POINTER;
     // char / signed char are signed 1-byte; unsigned char is unsigned 1-byte.
-    if (std::dynamic_pointer_cast<UnsignedCharType>(literalType))
+    if (dyn_pointer_cast<UnsignedCharType>(literalType))
         return ConstantType::UCHAR;
-    if (std::dynamic_pointer_cast<CharType>(literalType) ||
-        std::dynamic_pointer_cast<SignedCharType>(literalType))
+    if (dyn_pointer_cast<CharType>(literalType) || dyn_pointer_cast<SignedCharType>(literalType))
         return ConstantType::SCHAR;
     return ConstantType::INT;
 }
 
 bool TackyDriver::isUnsignedType(const std::shared_ptr<Type> &t)
 {
-    return std::dynamic_pointer_cast<UnsignedIntType>(t) != nullptr ||
-           std::dynamic_pointer_cast<UnsignedLongType>(t) != nullptr ||
-           std::dynamic_pointer_cast<UnsignedCharType>(t) != nullptr;
+    return dyn_pointer_cast<UnsignedIntType>(t) != nullptr ||
+           dyn_pointer_cast<UnsignedLongType>(t) != nullptr ||
+           dyn_pointer_cast<UnsignedCharType>(t) != nullptr;
 }
 
 bool TackyDriver::isPtrType(const std::shared_ptr<Type> &t)
 {
-    return std::dynamic_pointer_cast<PointerType>(t) != nullptr;
+    return dyn_pointer_cast<PointerType>(t) != nullptr;
 }
 
 // Element size a pointer steps by: the size of what it points to.
 long long TackyDriver::pointeeSize(const std::shared_ptr<Type> &ptrType) const
 {
-    const auto p = std::dynamic_pointer_cast<PointerType>(ptrType);
+    const auto p = dyn_pointer_cast<PointerType>(ptrType);
     return p ? sizeOfType(p->getInner()) : 1;
 }
 
@@ -139,7 +144,7 @@ ExpResult TackyDriver::processLvalue(const Expression *e,
 
 std::string TackyDriver::structTagOf(const std::shared_ptr<Type> &t)
 {
-    return std::dynamic_pointer_cast<StructType>(t)->getName();
+    return dyn_pointer_cast<StructType>(t)->getName();
 }
 
 // Address (a POINTER value) of any lvalue, exactly as the unary `&` operator
@@ -191,10 +196,10 @@ TackyVal TackyDriver::memberAddress(const MemberExpr *e,
                                : aggregateAddress(e->object.get(), instructions);
     const auto &ot = e->object->resolvedType;
     std::shared_ptr<StructType> st;
-    if (auto p = std::dynamic_pointer_cast<PointerType>(ot))
-        st = std::dynamic_pointer_cast<StructType>(p->getInner());
+    if (auto p = dyn_pointer_cast<PointerType>(ot))
+        st = dyn_pointer_cast<StructType>(p->getInner());
     else
-        st = std::dynamic_pointer_cast<StructType>(ot);
+        st = dyn_pointer_cast<StructType>(ot);
     const StructLayout *layout = findStructLayout(st->getName());
     long long off = 0;
     for (const auto &m : layout->members)
@@ -810,7 +815,7 @@ TackyVal TackyDriver::processCastExpr(const CastExpr *castExpr,
     auto result = processExpression(castExpr->operand.get(), instructions);
     // A cast to void only keeps the operand's side effects; the value it
     // produces is discarded, so emit no conversion.
-    if (std::dynamic_pointer_cast<VoidType>(castExpr->type))
+    if (dyn_pointer_cast<VoidType>(castExpr->type))
         return result;
     return convertValue(result, castExpr->operand->resolvedType, castExpr->type, castExpr->line,
                         castExpr->col, instructions);
@@ -954,7 +959,7 @@ void TackyDriver::emitInitializer(const std::shared_ptr<Type> &targetType, const
             return;
         }
 
-        const auto arr = std::dynamic_pointer_cast<ArrayType>(targetType);
+        const auto arr = dyn_pointer_cast<ArrayType>(targetType);
         const long long elemSize = sizeOfType(arr->getInner());
         for (size_t i = 0; i < initList->elements.size(); ++i)
             emitInitializer(arr->getInner(), initList->elements[i].get(), dst,
@@ -984,7 +989,7 @@ void TackyDriver::emitInitializer(const std::shared_ptr<Type> &targetType, const
     // the array has room for it).
     if (const auto *s = dyn_cast<StringLiterals>(init))
     {
-        if (std::dynamic_pointer_cast<ArrayType>(targetType))
+        if (dyn_pointer_cast<ArrayType>(targetType))
         {
             const std::string bytes = decodeStringLiteral(s->literal);
             for (size_t i = 0; i < bytes.size(); ++i)
@@ -1054,7 +1059,7 @@ void TackyDriver::processDeclareStmt(const DeclareStmt &declareStmt,
                 recordArrayObject(name, vd->type);
                 if (vd->initialization)
                 {
-                    if (std::dynamic_pointer_cast<ArrayType>(vd->type) ||
+                    if (dyn_pointer_cast<ArrayType>(vd->type) ||
                         (isStructType(vd->type) && isa<InitExpr>(vd->initialization.get())))
                         emitInitializer(vd->type, vd->initialization.get(), name, 0, instructions);
                     else if (isStructType(vd->type))
@@ -1338,3 +1343,5 @@ std::unique_ptr<TackyProgram> TackyDriver::tacky(Program &prog)
 
     return std::make_unique<TackyProgram>(prog.line, prog.col, std::move(nodes));
 }
+
+} // namespace cc::tacky

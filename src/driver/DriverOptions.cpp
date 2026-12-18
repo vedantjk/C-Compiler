@@ -11,6 +11,11 @@
 #include <process.h>
 #else
 #include <unistd.h>
+
+namespace cc::driver
+{
+using namespace cc::tacky;
+
 #endif
 
 namespace
@@ -373,10 +378,7 @@ std::string targetTripleName(TargetTriple t)
     return "unknown";
 }
 
-bool isTargetImplemented(TargetTriple t)
-{
-    return t == TargetTriple::X86_64Linux;
-}
+bool isTargetImplemented(TargetTriple t) { return t == TargetTriple::X86_64Linux; }
 
 std::string makeUniqueTempAsmPath()
 {
@@ -451,3 +453,5 @@ Other:
   -h, --help          Show this help and exit
 )";
 }
+
+} // namespace cc::driver

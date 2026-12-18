@@ -3,7 +3,13 @@
 #include <iostream>
 #include <memory>
 
+namespace cc::sema
+{
 struct Symbol;
+} // namespace cc::sema
+
+namespace cc::ast
+{
 
 enum class NodeKind
 {
@@ -66,7 +72,7 @@ class ASTNode
     const NodeKind kind;
     int line;
     int col;
-    std::shared_ptr<Symbol> symbol;
+    std::shared_ptr<sema::Symbol> symbol;
 
     ASTNode(NodeKind k, int line_, int col_) : kind(k), line(line_), col(col_) {}
 
@@ -78,3 +84,5 @@ class ASTNode
     int getLine() const { return line; }
     int getCol() const { return col; }
 };
+
+} // namespace cc::ast

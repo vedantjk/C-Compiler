@@ -2,7 +2,7 @@
 
 // Command-line parsing for the cc89 compiler driver (Issue #2).
 //
-// Deliberately lightweight: this header only pulls in OptimizationFlags (four
+// Deliberately lightweight: this header only pulls in tacky::OptimizationFlags (four
 // bools), not any of the TACKY/codegen machinery, so driver tests can link it
 // standalone without the rest of the compiler.
 
@@ -11,19 +11,22 @@
 #include <string>
 #include <vector>
 
+namespace cc::driver
+{
+
 // Pipeline stages, in execution order. Lex..Tacky stop early after printing
 // an intermediate result (debug aids kept 100% compatible with tools/tt.py);
 // EmitAsm / CompileObject / LinkExecutable drive gcc to produce real outputs.
 enum class DriverStage
 {
-    Lex,            // --lex: lex only; print tokens
-    Parse,          // --parse: lex + parse
-    Validate,       // --validate: lex + parse + semantic analysis
-    Tacky,          // --tacky: + TACKY IR (post-optimization), printed to stdout
-    Codegen,        // --codegen: + codegen; print assembly to stdout
-    EmitAsm,        // -S: write assembly to a file ('-o -' means stdout)
-    CompileObject,  // -c: assemble to an object file with gcc
-    LinkExecutable  // --compile (default): assemble + link with gcc
+    Lex,           // --lex: lex only; print tokens
+    Parse,         // --parse: lex + parse
+    Validate,      // --validate: lex + parse + semantic analysis
+    Tacky,         // --tacky: + TACKY IR (post-optimization), printed to stdout
+    Codegen,       // --codegen: + codegen; print assembly to stdout
+    EmitAsm,       // -S: write assembly to a file ('-o -' means stdout)
+    CompileObject, // -c: assemble to an object file with gcc
+    LinkExecutable // --compile (default): assemble + link with gcc
 };
 
 // The -std= dialect. cc89 is C89-first, so the default is C89; the other
@@ -60,7 +63,7 @@ struct DriverOptions
     DriverStage stage = DriverStage::LinkExecutable;
     CStandard stdMode = CStandard::C89;
     TargetTriple target = TargetTriple::X86_64Linux;
-    OptimizationFlags optFlags;
+    tacky::OptimizationFlags optFlags;
     bool debugAST = false;
     std::string inputPath;                // positional input file (required unless --help)
     std::string outputPath;               // -o argument; "" means derive from inputPath
@@ -105,3 +108,5 @@ std::string shellQuote(const std::string &arg);
 
 // Text of the -h / --help usage message.
 std::string driverUsage();
+
+} // namespace cc::driver

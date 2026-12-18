@@ -1,8 +1,12 @@
 #pragma once
+#include "../support/RTTI.h"
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
+
+namespace cc::types
+{
 
 // Kind tag for every concrete Type subclass. ORDER matters: characters are
 // Char..UChar (contiguous), integers are Char..ULong (contiguous superset).
@@ -324,7 +328,7 @@ class StructType : public Type
 
     [[nodiscard]] bool equals(const Type &other) const override
     {
-        auto s = dynamic_cast<const StructType *>(&other);
+        auto *s = dyn_cast<StructType>(&other);
         if (!s)
             return false;
 
@@ -348,7 +352,7 @@ class PointerType : public Type
 
     [[nodiscard]] bool equals(const Type &other) const override
     {
-        auto p = dynamic_cast<const PointerType *>(&other);
+        auto *p = dyn_cast<PointerType>(&other);
         if (!p)
             return false;
 
@@ -390,7 +394,7 @@ class ArrayType : public Type
 
     [[nodiscard]] bool equals(const Type &other) const override
     {
-        auto a = dynamic_cast<const ArrayType *>(&other);
+        auto *a = dyn_cast<ArrayType>(&other);
         if (!a)
             return false;
         if (size != a->size)
@@ -440,7 +444,7 @@ class FunctionType : public Type
 
     [[nodiscard]] bool equals(const Type &other) const override
     {
-        auto f = dynamic_cast<const FunctionType *>(&other);
+        auto *f = dyn_cast<FunctionType>(&other);
         if (!f)
             return false;
         if (isVariadic != f->isVariadic)
@@ -462,13 +466,15 @@ inline bool canDecayTo(std::shared_ptr<Type> &from, const std::shared_ptr<Type> 
 {
     if (from->equals(*to))
         return true;
-    auto p = std::dynamic_pointer_cast<ArrayType>(from);
+    auto *p = dyn_cast<ArrayType>(from);
     if (!p)
         return false;
-    auto q = std::dynamic_pointer_cast<PointerType>(to);
+    auto *q = dyn_cast<PointerType>(to);
     if (!q)
         return false;
     if (!p->getInner()->equals(*q->getInner()))
         return false;
     return true;
 }
+
+} // namespace cc::types

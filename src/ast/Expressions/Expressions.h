@@ -2,12 +2,18 @@
 
 #include "../ASTNodes/ASTNode.h"
 
+namespace cc::types
+{
 class Type;
+} // namespace cc::types
+
+namespace cc::ast
+{
 
 class Expression : public ASTNode
 {
   public:
-    std::shared_ptr<Type> resolvedType;
+    std::shared_ptr<types::Type> resolvedType;
     bool isLvalue = false;
 
     Expression(NodeKind k, int line_, int col_) : ASTNode(k, line_, col_) {}
@@ -18,3 +24,5 @@ class Expression : public ASTNode
         return k >= NodeKind::_FirstExpr && k <= NodeKind::_LastExpr;
     }
 };
+
+} // namespace cc::ast

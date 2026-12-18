@@ -4,6 +4,9 @@
 #include "./Statement.h"
 #include <iostream>
 #include <memory>
+
+namespace cc::ast
+{
 class ReturnStmt : public Statement
 {
   public:
@@ -29,3 +32,5 @@ class ReturnStmt : public Statement
         out << ";";
     }
 };
+
+} // namespace cc::ast

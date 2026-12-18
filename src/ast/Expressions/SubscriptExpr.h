@@ -6,6 +6,9 @@
 #include <memory>
 #include <utility>
 
+namespace cc::ast
+{
+
 class SubscriptExpr : public Expression
 {
   public:
@@ -27,3 +30,5 @@ class SubscriptExpr : public Expression
         out << "]";
     }
 };
+
+} // namespace cc::ast

@@ -1,6 +1,6 @@
 #include "diagnostic.h"
 
-namespace Diagnostic
+namespace cc::diag
 {
 
 // Returns the 1-based Nth line of `source` (splits on '\n').
@@ -82,4 +82,4 @@ void DiagnosticEngine::print()
     }
 }
 
-} // namespace Diagnostic
+} // namespace cc::diag

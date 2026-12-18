@@ -3,6 +3,9 @@
 #include "Statement.h"
 #include <ostream>
 
+namespace cc::ast
+{
+
 class BreakStmt : public Statement
 {
 
@@ -21,3 +24,5 @@ class BreakStmt : public Statement
         out << "break;";
     }
 };
+
+} // namespace cc::ast

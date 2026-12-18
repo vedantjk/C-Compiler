@@ -10,14 +10,17 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace cc::ast
+{
 struct Parameter
 {
-    std::shared_ptr<Type> type;
+    std::shared_ptr<types::Type> type;
     std::string name;
     int line;
     int col;
 
-    Parameter(std::shared_ptr<Type> type_, std::string name_, int line_, int col_)
+    Parameter(std::shared_ptr<types::Type> type_, std::string name_, int line_, int col_)
         : type(std::move(type_)), name(std::move(name_)), line(line_), col(col_)
     {
     }
@@ -27,13 +30,13 @@ class Function : public TopLevelNode
 {
   public:
     std::string name;
-    std::shared_ptr<Type> type;
+    std::shared_ptr<types::Type> type;
     std::vector<Parameter> parameters;
     std::unique_ptr<BlockStmt> statements;
     bool variadic;
     std::optional<StorageClass> storageClass;
 
-    Function(int line_, int col_, std::string name_, std::shared_ptr<Type> type_,
+    Function(int line_, int col_, std::string name_, std::shared_ptr<types::Type> type_,
              std::vector<Parameter> parameters_, std::unique_ptr<BlockStmt> statements_,
              bool variadic = false, std::optional<StorageClass> storageClass_ = std::nullopt)
         : TopLevelNode(NodeKind::Function, line_, col_), name(std::move(name_)),
@@ -73,3 +76,5 @@ class Function : public TopLevelNode
         }
     }
 };
+
+} // namespace cc::ast

@@ -1,5 +1,11 @@
 #include "SemanticAnalyzer.h"
 
+namespace cc::sema
+{
+using namespace cc::types;
+using namespace cc::ast;
+using namespace cc::diag;
+
 bool SemanticAnalyzer::isNullPointerConstant(const Expression *e)
 {
     if (!e)
@@ -8,10 +14,10 @@ bool SemanticAnalyzer::isNullPointerConstant(const Expression *e)
         return lit->value == 0;
     if (const auto *cast = dyn_cast<CastExpr>(e))
     {
-        const auto ptr = std::dynamic_pointer_cast<PointerType>(cast->type);
+        const auto ptr = dyn_pointer_cast<PointerType>(cast->type);
         if (!ptr)
             return false;
-        if (!std::dynamic_pointer_cast<VoidType>(ptr->getInner()))
+        if (!dyn_pointer_cast<VoidType>(ptr->getInner()))
             return false;
         return isNullPointerConstant(cast->operand.get());
     }
@@ -88,7 +94,7 @@ SemanticAnalyzer::convertByAssignment(std::unique_ptr<Expression> e,
 // path. Non-array expressions pass through unchanged.
 std::unique_ptr<Expression> SemanticAnalyzer::decayArray(std::unique_ptr<Expression> e)
 {
-    const auto arr = std::dynamic_pointer_cast<ArrayType>(e->resolvedType);
+    const auto arr = dyn_pointer_cast<ArrayType>(e->resolvedType);
     if (!arr)
         return e;
     int line = e->getLine(), col = e->getCol();
@@ -112,7 +118,7 @@ void SemanticAnalyzer::analyzeAndDecay(std::unique_ptr<Expression> &slot)
 // is built so that declarations differing only in that dimension still match.
 std::shared_ptr<Type> SemanticAnalyzer::adjustParamType(const std::shared_ptr<Type> &t)
 {
-    if (const auto arr = std::dynamic_pointer_cast<ArrayType>(t))
+    if (const auto arr = dyn_pointer_cast<ArrayType>(t))
         return std::make_shared<PointerType>(arr->getInner());
     return t;
 }
@@ -126,7 +132,7 @@ std::shared_ptr<Type> SemanticAnalyzer::adjustParamType(const std::shared_ptr<Ty
 // int[] then has no known extent.
 void SemanticAnalyzer::validateType(const std::shared_ptr<Type> &t, int line, int col)
 {
-    if (const auto a = std::dynamic_pointer_cast<ArrayType>(t))
+    if (const auto a = dyn_pointer_cast<ArrayType>(t))
     {
         if (!isComplete(a->getInner()))
             error(line, col,
@@ -136,11 +142,11 @@ void SemanticAnalyzer::validateType(const std::shared_ptr<Type> &t, int line, in
         if (isComplete(a->getInner()))
             validateType(a->getInner(), line, col);
     }
-    else if (const auto p = std::dynamic_pointer_cast<PointerType>(t))
+    else if (const auto p = dyn_pointer_cast<PointerType>(t))
     {
         validateType(p->getInner(), line, col);
     }
-    else if (const auto f = std::dynamic_pointer_cast<FunctionType>(t))
+    else if (const auto f = dyn_pointer_cast<FunctionType>(t))
     {
         for (const auto &pt : f->paramTypes)
             validateType(pt, line, col);
@@ -166,7 +172,7 @@ void SemanticAnalyzer::validateParam(const Parameter &param)
 // a mangled name marks an already-resolved tag, making this idempotent.
 void SemanticAnalyzer::resolveTags(const std::shared_ptr<Type> &t, int line, int col)
 {
-    if (const auto s = std::dynamic_pointer_cast<StructType>(t))
+    if (const auto s = dyn_pointer_cast<StructType>(t))
     {
         if (s->getName().find('.') != std::string::npos)
             return; // already resolved
@@ -178,11 +184,11 @@ void SemanticAnalyzer::resolveTags(const std::shared_ptr<Type> &t, int line, int
         }
         s->setName(sym->uniqueName);
     }
-    else if (const auto p = std::dynamic_pointer_cast<PointerType>(t))
+    else if (const auto p = dyn_pointer_cast<PointerType>(t))
         resolveTags(p->getInner(), line, col);
-    else if (const auto a = std::dynamic_pointer_cast<ArrayType>(t))
+    else if (const auto a = dyn_pointer_cast<ArrayType>(t))
         resolveTags(a->getInner(), line, col);
-    else if (const auto f = std::dynamic_pointer_cast<FunctionType>(t))
+    else if (const auto f = dyn_pointer_cast<FunctionType>(t))
     {
         for (const auto &pt : f->paramTypes)
             resolveTags(pt, line, col);
@@ -416,7 +422,7 @@ void SemanticAnalyzer::analyzeExpr(Expression &expr)
                 // needs a complete element type: no arithmetic on a void * (or
                 // any pointer to an incomplete type).
                 auto innerOf = [](const std::shared_ptr<Type> &t)
-                { return std::dynamic_pointer_cast<PointerType>(t)->getInner(); };
+                { return dyn_pointer_cast<PointerType>(t)->getInner(); };
                 if (leftIsPointer && !isComplete(innerOf(lType)))
                     error(x->left->getLine(), x->left->getCol(),
                           "pointer arithmetic requires a complete pointee type, got " +
@@ -727,10 +733,10 @@ void SemanticAnalyzer::analyzeExpr(Expression &expr)
         }
 
         std::shared_ptr<StructType> baseType;
-        if (auto ptr = std::dynamic_pointer_cast<PointerType>(objType))
-            baseType = std::dynamic_pointer_cast<StructType>(ptr->getInner());
+        if (auto ptr = dyn_pointer_cast<PointerType>(objType))
+            baseType = dyn_pointer_cast<StructType>(ptr->getInner());
         else
-            baseType = std::dynamic_pointer_cast<StructType>(objType);
+            baseType = dyn_pointer_cast<StructType>(objType);
 
         if (!baseType)
         {
@@ -788,7 +794,7 @@ void SemanticAnalyzer::analyzeExpr(Expression &expr)
 
         // sizeof needs a complete object type; void, incomplete structs,
         // incomplete arrays, and function designators have no size.
-        if (std::dynamic_pointer_cast<FunctionType>(operandType) || !isComplete(operandType))
+        if (dyn_pointer_cast<FunctionType>(operandType) || !isComplete(operandType))
             error(x->getLine(), x->getCol(),
                   "cannot apply sizeof to type " + operandType->toString() + ".");
 
@@ -811,12 +817,12 @@ void SemanticAnalyzer::analyzeExpr(Expression &expr)
         std::shared_ptr<Type> elemType = IntType::getInstance();
         if (isPointer(lt) && isInteger(it))
         {
-            elemType = std::dynamic_pointer_cast<PointerType>(lt)->getInner();
+            elemType = dyn_pointer_cast<PointerType>(lt)->getInner();
             x->index = convertTo(std::move(x->index), LongType::getInstance());
         }
         else if (isInteger(lt) && isPointer(it))
         {
-            elemType = std::dynamic_pointer_cast<PointerType>(it)->getInner();
+            elemType = dyn_pointer_cast<PointerType>(it)->getInner();
             x->lvalue = convertTo(std::move(x->lvalue), LongType::getInstance());
         }
         else
@@ -908,8 +914,7 @@ void SemanticAnalyzer::analyzeExpr(Expression &expr)
             if (auto *inner = dyn_cast<UnaryExpr>(x->operand.get()); inner && inner->op == "*")
             {
                 analyzeAndDecay(inner->operand);
-                const auto innerPtr =
-                    std::dynamic_pointer_cast<PointerType>(inner->operand->resolvedType);
+                const auto innerPtr = dyn_pointer_cast<PointerType>(inner->operand->resolvedType);
                 if (!innerPtr)
                 {
                     error(x->getLine(), x->getCol(),
@@ -975,7 +980,7 @@ void SemanticAnalyzer::analyzeExpr(Expression &expr)
                 x->resolvedType = IntType::getInstance();
                 x->isLvalue = true;
             }
-            if (const auto pointerType = std::dynamic_pointer_cast<PointerType>(resolvedType))
+            if (const auto pointerType = dyn_pointer_cast<PointerType>(resolvedType))
             {
                 if (!isComplete(pointerType->getInner()))
                     error(x->getLine(), x->getCol(),
@@ -1064,7 +1069,7 @@ void SemanticAnalyzer::analyzeFunctionCallExpr(FunctionCallExpr &expr)
     }
     else
     {
-        auto functionType = std::dynamic_pointer_cast<FunctionType>(checkFunctionExistence->type);
+        auto functionType = dyn_pointer_cast<FunctionType>(checkFunctionExistence->type);
         expr.calleeVariadic = functionType->isVariadic;
         if ((functionType->isVariadic &&
              functionType->paramTypes.size() > expr.parameters.size()) ||
@@ -1117,3 +1122,5 @@ void SemanticAnalyzer::analyzeExprStmt(ExprStmt &exprStmt)
         error(exprStmt.expr->getLine(), exprStmt.expr->getCol(),
               "expression statement has incomplete type " + t->toString() + ".");
 }
+
+} // namespace cc::sema

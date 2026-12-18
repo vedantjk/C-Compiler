@@ -1,5 +1,4 @@
-#ifndef LEXER_H
-#define LEXER_H
+#pragma once
 
 #include "../utils/diagnostic.h"
 #include "token.h"
@@ -9,11 +8,14 @@
 #include <unordered_map>
 #include <vector>
 
+namespace cc::lexer
+{
+
 class Lexer
 {
     std::string input;
     std::vector<Token> tokens;
-    Diagnostic::DiagnosticEngine &diagnosticEngine;
+    diag::DiagnosticEngine &diagnosticEngine;
 
     int start = 0;
     int current = 0;
@@ -23,7 +25,7 @@ class Lexer
     static std::unordered_map<std::string, TokenType> keywords;
 
   public:
-    Lexer(std::string input, Diagnostic::DiagnosticEngine &diagnosticEngine)
+    Lexer(std::string input, diag::DiagnosticEngine &diagnosticEngine)
         : input(std::move(input)), diagnosticEngine(diagnosticEngine)
     {
     }
@@ -84,4 +86,4 @@ class Lexer
     void printTokens();
 };
 
-#endif
+} // namespace cc::lexer

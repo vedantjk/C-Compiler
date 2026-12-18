@@ -5,6 +5,9 @@
 #include <ostream>
 #include <string>
 
+namespace cc::codegen
+{
+
 // ---------------------------------------------------------------------------
 // AsmWriter — abstract interface for assembly SYNTAX decisions.
 //
@@ -198,3 +201,5 @@ struct SysVAsmWriter : AsmWriter
 
     void emitFileEpilogue(std::ostream &out) const override;
 };
+
+} // namespace cc::codegen

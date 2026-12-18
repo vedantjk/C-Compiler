@@ -15,6 +15,9 @@
 #include <utility>
 #include <vector>
 
+namespace cc::tacky
+{
+
 namespace
 {
 // ---------------------------------------------------------------------------
@@ -1242,7 +1245,7 @@ void optimizeFunction(TackyFunction &fn, const OptimizationFlags &flags)
 
         if (flags.eliminateUnreachableCode || flags.propagateCopies || flags.eliminateDeadStores)
         {
-            CFG cfg = ::cfg::makeControlFlowGraph(std::move(fn.instructions), TackyCFGClassify{});
+            CFG cfg = cfg::makeControlFlowGraph(std::move(fn.instructions), TackyCFGClassify{});
             if (flags.eliminateUnreachableCode)
                 eliminateUnreachableCode(cfg, changed);
             if (flags.propagateCopies)
@@ -1262,7 +1265,7 @@ void optimize(TackyProgram &prog, const OptimizationFlags &flags)
         return;
     for (auto &node : prog.nodes)
     {
-        if (auto *fn = dynamic_cast<TackyFunction *>(node.get()))
+        if (auto *fn = dyn_cast<TackyFunction>(node.get()))
             optimizeFunction(*fn, flags);
     }
 }
@@ -1278,7 +1281,7 @@ void verify(const TackyProgram &prog)
 {
     for (const auto &node : prog.nodes)
     {
-        const auto *fn = dynamic_cast<const TackyFunction *>(node.get());
+        const auto *fn = dyn_cast<TackyFunction>(node.get());
         if (!fn)
             continue;
 
@@ -1308,3 +1311,5 @@ void verify(const TackyProgram &prog)
         }
     }
 }
+
+} // namespace cc::tacky

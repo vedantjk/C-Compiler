@@ -2,6 +2,9 @@
 
 #include "Expressions.h"
 #include <iostream>
+
+namespace cc::ast
+{
 class AssignExpr : public Expression
 {
   public:
@@ -10,7 +13,7 @@ class AssignExpr : public Expression
     // For a compound assignment whose operation is performed in a wider type than
     // the lhs (the character types, which promote to int): the type the op runs in.
     // Null for plain `=` and for compound ops done directly at the lhs width.
-    std::shared_ptr<Type> computeType;
+    std::shared_ptr<types::Type> computeType;
 
     AssignExpr(std::unique_ptr<Expression> lhs, std::unique_ptr<Expression> rhs, std::string op,
                int line, int col)
@@ -27,3 +30,5 @@ class AssignExpr : public Expression
         out << ")";
     }
 };
+
+} // namespace cc::ast

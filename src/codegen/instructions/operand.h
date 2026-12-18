@@ -2,6 +2,9 @@
 #include <string>
 #include <utility>
 
+namespace cc::codegen
+{
+
 enum class OperandKind
 {
     Immediate,
@@ -193,3 +196,5 @@ class PseudoMem : public Operand
     }
     static bool classof(OperandKind k) { return k == OperandKind::PseudoMem; }
 };
+
+} // namespace cc::codegen

@@ -41,6 +41,9 @@
 #include <variant>
 #include <vector>
 
+namespace cc::ast
+{
+
 class ASTDebugPrinter
 {
     std::ostream &out;
@@ -52,7 +55,7 @@ class ASTDebugPrinter
             out << "  ";
     }
 
-    static std::string typeStr(const std::shared_ptr<Type> &t)
+    static std::string typeStr(const std::shared_ptr<types::Type> &t)
     {
         return t ? t->toString() : "<null>";
     }
@@ -68,7 +71,7 @@ class ASTDebugPrinter
 
     static std::string boolStr(bool b) { return b ? "true" : "false"; }
 
-    static std::string symbolStr(const std::shared_ptr<Symbol> &s)
+    static std::string symbolStr(const std::shared_ptr<sema::Symbol> &s)
     {
         if (!s)
             return "<unresolved>";
@@ -520,3 +523,5 @@ class ASTDebugPrinter
     void print(const Program &prog) { dispatch(&prog); }
     void print(const ASTNode *node) { dispatch(node); }
 };
+
+} // namespace cc::ast

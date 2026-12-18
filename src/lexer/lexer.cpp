@@ -1,5 +1,9 @@
 #include "lexer.h"
 
+namespace cc::lexer
+{
+using namespace cc::diag;
+
 std::unordered_map<std::string, TokenType> Lexer::keywords{
     {"auto", AUTO},         {"break", BREAK},       {"case", CASE},         {"char", CHAR},
     {"const", CONST},       {"continue", CONTINUE}, {"default", DEFAULT},   {"do", DO},
@@ -34,7 +38,7 @@ char Lexer::advance()
     }
     else if (c == '\t')
     {
-        col += Diagnostic::TAB_WIDTH;
+        col += diag::TAB_WIDTH;
     }
     else
         col++;
@@ -43,8 +47,8 @@ char Lexer::advance()
 
 void Lexer::error(int line, int col, std::string error_message)
 {
-    Diagnostic::DiagLevel diagLevel{Diagnostic::DiagLevel::LEXER};
-    Diagnostic::Location location{line, col};
+    diag::DiagLevel diagLevel{diag::DiagLevel::LEXER};
+    diag::Location location{line, col};
     diagnosticEngine.report(diagLevel, location, error_message);
 }
 
@@ -576,3 +580,5 @@ void Lexer::printTokens()
         std::cout << token.toString() << std::endl;
     }
 }
+
+} // namespace cc::lexer

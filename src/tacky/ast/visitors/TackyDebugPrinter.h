@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../support/RTTI.h"
 #include "../../../utils/common.h"
 #include "../../instructions/instructions.h"
 #include "../../instructions/val.h"
@@ -11,6 +12,9 @@
 #include <ostream>
 #include <stdexcept>
 #include <variant>
+
+namespace cc::tacky
+{
 
 class TackyDebugPrinter
 {
@@ -221,32 +225,32 @@ class TackyDebugPrinter
         out << "[" << node.offset << "]";
     }
 
-    void visit(const StaticInit &init) const
+    void visit(const types::StaticInit &init) const
     {
         switch (init.kind)
         {
-        case StaticInit::Kind::Char:
+        case types::StaticInit::Kind::Char:
             out << "i8(" << init.intVal << ")";
             break;
-        case StaticInit::Kind::Int:
+        case types::StaticInit::Kind::Int:
             out << "i32(" << init.intVal << ")";
             break;
-        case StaticInit::Kind::Long:
+        case types::StaticInit::Kind::Long:
             out << "i64(" << init.intVal << ")";
             break;
-        case StaticInit::Kind::Double:
+        case types::StaticInit::Kind::Double:
             out << "double(" << std::setprecision(17) << init.dblVal << ")";
             break;
-        case StaticInit::Kind::Zero:
+        case types::StaticInit::Kind::Zero:
             out << "zero(" << init.zeroBytes << ")";
             break;
-        case StaticInit::Kind::String:
+        case types::StaticInit::Kind::String:
             out << (init.strNull ? "stringz(" : "string(") << init.strVal.size() << " bytes)";
             break;
-        case StaticInit::Kind::PointerString:
+        case types::StaticInit::Kind::PointerString:
             out << "ptr_string(" << init.strVal.size() << " bytes)";
             break;
-        case StaticInit::Kind::PointerLabel:
+        case types::StaticInit::Kind::PointerLabel:
             out << "ptr(" << init.strVal;
             if (init.intVal > 0)
                 out << "+" << init.intVal;
@@ -259,104 +263,67 @@ class TackyDebugPrinter
 
     void dispatch(const TackyInstruction &node) const
     {
-        if (auto *p = dynamic_cast<const TackyReturn *>(&node))
+        switch (node.getKind())
         {
-            visit(*p);
+        case TackyKind::Return:
+            visit(*cast<TackyReturn>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyUnary *>(&node))
-        {
-            visit(*p);
+        case TackyKind::Unary:
+            visit(*cast<TackyUnary>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyBinary *>(&node))
-        {
-            visit(*p);
+        case TackyKind::Binary:
+            visit(*cast<TackyBinary>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyCopy *>(&node))
-        {
-            visit(*p);
+        case TackyKind::Copy:
+            visit(*cast<TackyCopy>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackySignExtend *>(&node))
-        {
-            visitConvert(*p, "sign_extend");
+        case TackyKind::SignExtend:
+            visitConvert(*cast<TackySignExtend>(&node), "sign_extend");
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyTruncate *>(&node))
-        {
-            visitConvert(*p, "truncate");
+        case TackyKind::Truncate:
+            visitConvert(*cast<TackyTruncate>(&node), "truncate");
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyZeroExtend *>(&node))
-        {
-            visitConvert(*p, "zero_extend");
+        case TackyKind::ZeroExtend:
+            visitConvert(*cast<TackyZeroExtend>(&node), "zero_extend");
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyDoubleToInt *>(&node))
-        {
-            visitConvert(*p, "double_to_int");
+        case TackyKind::DoubleToInt:
+            visitConvert(*cast<TackyDoubleToInt>(&node), "double_to_int");
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyDoubleToUInt *>(&node))
-        {
-            visitConvert(*p, "double_to_uint");
+        case TackyKind::DoubleToUInt:
+            visitConvert(*cast<TackyDoubleToUInt>(&node), "double_to_uint");
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyIntToDouble *>(&node))
-        {
-            visitConvert(*p, "int_to_double");
+        case TackyKind::IntToDouble:
+            visitConvert(*cast<TackyIntToDouble>(&node), "int_to_double");
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyUIntToDouble *>(&node))
-        {
-            visitConvert(*p, "uint_to_double");
+        case TackyKind::UIntToDouble:
+            visitConvert(*cast<TackyUIntToDouble>(&node), "uint_to_double");
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyFunctionCall *>(&node))
-        {
-            visit(*p);
+        case TackyKind::FunctionCall:
+            visit(*cast<TackyFunctionCall>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyJump *>(&node))
-        {
-            visit(*p);
+        case TackyKind::Jump:
+            visit(*cast<TackyJump>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyJumpIfZero *>(&node))
-        {
-            visit(*p);
+        case TackyKind::JumpIfZero:
+            visit(*cast<TackyJumpIfZero>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyJumpIfNotZero *>(&node))
-        {
-            visit(*p);
+        case TackyKind::JumpIfNotZero:
+            visit(*cast<TackyJumpIfNotZero>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyLabel *>(&node))
-        {
-            visit(*p);
+        case TackyKind::Label:
+            visit(*cast<TackyLabel>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyGetAddress *>(&node))
-        {
-            visit(*p);
+        case TackyKind::GetAddress:
+            visit(*cast<TackyGetAddress>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyLoad *>(&node))
-        {
-            visit(*p);
+        case TackyKind::Load:
+            visit(*cast<TackyLoad>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyStore *>(&node))
-        {
-            visit(*p);
+        case TackyKind::Store:
+            visit(*cast<TackyStore>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyCopyToOffset *>(&node))
-        {
-            visit(*p);
+        case TackyKind::CopyToOffset:
+            visit(*cast<TackyCopyToOffset>(&node));
             return;
         }
         throw std::runtime_error("TackyDebugPrinter: unknown TackyInstruction kind");
@@ -368,7 +335,7 @@ class TackyDebugPrinter
         for (const auto &instr : node.instructions)
         {
             // Labels print flush-left as block markers; other instructions indent.
-            if (!dynamic_cast<const TackyLabel *>(instr.get()))
+            if (!isa<TackyLabel>(instr.get()))
                 out << "    ";
             dispatch(*instr);
             out << "\n";
@@ -398,19 +365,16 @@ class TackyDebugPrinter
 
     void dispatch(const TackyASTNode &node) const
     {
-        if (auto *p = dynamic_cast<const TackyProgram *>(&node))
+        switch (node.getKind())
         {
-            visit(*p);
+        case TackyNodeKind::Program:
+            visit(*cast<TackyProgram>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyFunction *>(&node))
-        {
-            visit(*p);
+        case TackyNodeKind::Function:
+            visit(*cast<TackyFunction>(&node));
             return;
-        }
-        if (auto *p = dynamic_cast<const TackyStaticVariable *>(&node))
-        {
-            visit(*p);
+        case TackyNodeKind::StaticVariable:
+            visit(*cast<TackyStaticVariable>(&node));
             return;
         }
         throw std::runtime_error("TackyDebugPrinter: unknown TackyASTNode kind");
@@ -421,3 +385,5 @@ class TackyDebugPrinter
 
     void print(const TackyProgram &node) const { dispatch(node); }
 };
+
+} // namespace cc::tacky

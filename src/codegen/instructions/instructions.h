@@ -1,9 +1,13 @@
 #pragma once
+#include "../../support/RTTI.h"
 #include "../../utils/common.h"
 #include "operand.h"
 #include <memory>
 #include <utility>
 #include <vector>
+
+namespace cc::codegen
+{
 
 enum class InstrKind
 {
@@ -317,64 +321,82 @@ class PopInstruction : public Instruction
 // the register allocator can walk operands without depending on each other.
 template <class F> void forEachSlot(Instruction &instruction, F &&fn)
 {
-    if (auto *p = dynamic_cast<MoveInstruction *>(&instruction))
+    switch (instruction.getKind())
     {
+    case InstrKind::MoveInstruction:
+    {
+        auto *p = cast<MoveInstruction>(&instruction);
         fn(p->src);
         fn(p->dst);
+        break;
     }
-    else if (auto *p = dynamic_cast<MoveSXInstruction *>(&instruction))
+    case InstrKind::MoveSXInstruction:
     {
+        auto *p = cast<MoveSXInstruction>(&instruction);
         fn(p->src);
         fn(p->dst);
+        break;
     }
-    else if (auto *p = dynamic_cast<MoveZeroExtendInstruction *>(&instruction))
+    case InstrKind::MoveZeroExtendInstruction:
     {
+        auto *p = cast<MoveZeroExtendInstruction>(&instruction);
         fn(p->src);
         fn(p->dst);
+        break;
     }
-    else if (auto *p = dynamic_cast<UnaryInstruction *>(&instruction))
+    case InstrKind::UnaryInstruction:
+        fn(cast<UnaryInstruction>(&instruction)->operand);
+        break;
+    case InstrKind::BinaryInstruction:
     {
-        fn(p->operand);
-    }
-    else if (auto *p = dynamic_cast<BinaryInstruction *>(&instruction))
-    {
+        auto *p = cast<BinaryInstruction>(&instruction);
         fn(p->src);
         fn(p->dst);
+        break;
     }
-    else if (auto *p = dynamic_cast<IDivInstruction *>(&instruction))
+    case InstrKind::IDivInstruction:
+        fn(cast<IDivInstruction>(&instruction)->operand);
+        break;
+    case InstrKind::DivInstruction:
+        fn(cast<DivInstruction>(&instruction)->operand);
+        break;
+    case InstrKind::CmpInstruction:
     {
-        fn(p->operand);
-    }
-    else if (auto *p = dynamic_cast<DivInstruction *>(&instruction))
-    {
-        fn(p->operand);
-    }
-    else if (auto *p = dynamic_cast<CmpInstruction *>(&instruction))
-    {
+        auto *p = cast<CmpInstruction>(&instruction);
         fn(p->a);
         fn(p->b);
+        break;
     }
-    else if (auto *p = dynamic_cast<SetCCInstruction *>(&instruction))
+    case InstrKind::SetCCInstruction:
+        fn(cast<SetCCInstruction>(&instruction)->a);
+        break;
+    case InstrKind::PushInstruction:
+        fn(cast<PushInstruction>(&instruction)->a);
+        break;
+    case InstrKind::CVTSI2SD:
     {
-        fn(p->a);
-    }
-    else if (auto *p = dynamic_cast<PushInstruction *>(&instruction))
-    {
-        fn(p->a);
-    }
-    else if (auto *p = dynamic_cast<CVTSI2SD *>(&instruction))
-    {
+        auto *p = cast<CVTSI2SD>(&instruction);
         fn(p->src);
         fn(p->dst);
+        break;
     }
-    else if (auto *p = dynamic_cast<CVTTSD2SI *>(&instruction))
+    case InstrKind::CVTTSD2SI:
     {
+        auto *p = cast<CVTTSD2SI>(&instruction);
         fn(p->src);
         fn(p->dst);
+        break;
     }
-    else if (auto *p = dynamic_cast<LeaInstruction *>(&instruction))
+    case InstrKind::LeaInstruction:
     {
+        auto *p = cast<LeaInstruction>(&instruction);
         fn(p->src);
         fn(p->dst);
+        break;
+    }
+    default:
+        break;
     }
 }
+
+} // namespace cc::codegen

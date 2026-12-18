@@ -3,6 +3,9 @@
 #include "../Expressions/Expressions.h"
 #include "Statement.h"
 
+namespace cc::ast
+{
+
 class ExprStmt : public Statement
 {
   public:
@@ -28,3 +31,5 @@ class ExprStmt : public Statement
             out << ";";
     }
 };
+
+} // namespace cc::ast

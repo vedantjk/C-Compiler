@@ -7,6 +7,9 @@
 #include <utility>
 #include <vector>
 
+namespace cc::tacky
+{
+
 // A function parameter, self-typed: name + scalar width, plus a struct tag when
 // the parameter is a by-value struct (so codegen can classify and slot it without
 // a side-map). structTag is empty for scalar/pointer parameters.
@@ -34,6 +37,9 @@ class TackyFunction : public TackyTopLevelNode
     TackyFunction(const int line_, const int column_, std::string name_, bool global_,
                   std::vector<std::unique_ptr<TackyInstruction>> instructions_,
                   std::vector<TackyParam> params_)
-        : TackyTopLevelNode(line_, column_), name(std::move(name_)),
+        : TackyTopLevelNode(TackyNodeKind::Function, line_, column_), name(std::move(name_)),
           instructions(std::move(instructions_)), params(std::move(params_)), global(global_) {};
+    static bool classof(TackyNodeKind k) { return k == TackyNodeKind::Function; }
 };
+
+} // namespace cc::tacky

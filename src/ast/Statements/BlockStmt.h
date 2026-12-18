@@ -5,6 +5,9 @@
 #include <memory>
 #include <vector>
 
+namespace cc::ast
+{
+
 class BlockStmt : public Statement
 {
   public:
@@ -29,3 +32,5 @@ class BlockStmt : public Statement
         }
     }
 };
+
+} // namespace cc::ast

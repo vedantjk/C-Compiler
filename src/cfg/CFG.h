@@ -8,7 +8,7 @@
 // logic is the same for any linear IR, so it lives here once; a per-IR classifier policy
 // supplies the only IR-specific facts (which instructions open or close a block, and a
 // terminator's target). Nothing in this header depends on TACKY or the assembly IR.
-namespace cfg
+namespace cc::cfg
 {
 
 // How a basic block ends. None means it has no explicit terminator and falls through to
@@ -154,4 +154,4 @@ template <class I> std::vector<std::unique_ptr<I>> flatten(CFG<I> &graph)
     return out;
 }
 
-} // namespace cfg
+} // namespace cc::cfg

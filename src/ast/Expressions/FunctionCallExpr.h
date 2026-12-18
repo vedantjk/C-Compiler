@@ -6,6 +6,9 @@
 #include <ostream>
 #include <vector>
 
+namespace cc::ast
+{
+
 class FunctionCallExpr : public Expression
 {
   public:
@@ -37,3 +40,5 @@ class FunctionCallExpr : public Expression
         out << ")";
     }
 };
+
+} // namespace cc::ast

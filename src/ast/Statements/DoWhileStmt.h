@@ -3,6 +3,9 @@
 #include "Statement.h"
 #include "ast/Expressions/Expressions.h"
 
+namespace cc::ast
+{
+
 class DoWhileStmt : public Statement
 {
   public:
@@ -36,3 +39,5 @@ class DoWhileStmt : public Statement
         out << ");\n";
     }
 };
+
+} // namespace cc::ast

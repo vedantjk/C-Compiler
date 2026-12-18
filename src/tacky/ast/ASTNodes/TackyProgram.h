@@ -5,6 +5,9 @@
 #include <memory>
 #include <vector>
 
+namespace cc::tacky
+{
+
 class TackyProgram : public TackyASTNode
 {
   public:
@@ -14,5 +17,8 @@ class TackyProgram : public TackyASTNode
     // structTag), so codegen reads them off the operands during slot lowering.
     TackyProgram(const int line_, const int column_,
                  std::vector<std::unique_ptr<TackyTopLevelNode>> nodes_)
-        : TackyASTNode(line_, column_), nodes(std::move(nodes_)) {};
+        : TackyASTNode(TackyNodeKind::Program, line_, column_), nodes(std::move(nodes_)) {};
+    static bool classof(TackyNodeKind k) { return k == TackyNodeKind::Program; }
 };
+
+} // namespace cc::tacky

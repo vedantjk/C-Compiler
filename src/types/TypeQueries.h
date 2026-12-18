@@ -5,6 +5,9 @@
 
 #include <memory>
 
+namespace cc::types
+{
+
 // ---------------------------------------------------------------------------
 // Target-independent type predicates and canonical size/alignment queries.
 //
@@ -145,3 +148,5 @@ inline int typeAlignOf(const std::shared_ptr<Type> &t, const TypeContext &ctx)
         return static_cast<int>(sizeOfType(t, ctx));
     }
 }
+
+} // namespace cc::types

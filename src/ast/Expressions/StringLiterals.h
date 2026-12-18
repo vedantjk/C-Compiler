@@ -2,6 +2,9 @@
 
 #include "./Expressions.h"
 
+namespace cc::ast
+{
+
 class StringLiterals : public Expression
 {
   public:
@@ -16,3 +19,5 @@ class StringLiterals : public Expression
 
     void print(std::ostream &out, int /*tab*/) const override { out << literal; }
 };
+
+} // namespace cc::ast

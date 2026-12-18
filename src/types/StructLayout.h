@@ -7,6 +7,9 @@
 #include <unordered_map>
 #include <vector>
 
+namespace cc::types
+{
+
 // Computed layout of a struct type: the byte offset of every member (in
 // declaration order), the total size including trailing padding, and the
 // alignment (the maximum member alignment).
@@ -59,3 +62,5 @@ class TypeContext
         return structLayouts_.find(tag) != structLayouts_.end();
     }
 };
+
+} // namespace cc::types

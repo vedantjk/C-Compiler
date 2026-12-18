@@ -1,5 +1,8 @@
 #pragma once
 
+namespace cc::tacky
+{
+
 // Which TACKY optimization passes are enabled. --optimize / -O turns on all
 // four; each pass also has its own flag so they can be exercised in isolation.
 //
@@ -19,3 +22,5 @@ struct OptimizationFlags
         return foldConstants || eliminateUnreachableCode || propagateCopies || eliminateDeadStores;
     }
 };
+
+} // namespace cc::tacky

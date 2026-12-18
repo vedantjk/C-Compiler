@@ -2,6 +2,9 @@
 
 #include "../ASTNodes/ASTNode.h"
 
+namespace cc::ast
+{
+
 class Statement : public ASTNode
 {
   public:
@@ -13,3 +16,5 @@ class Statement : public ASTNode
         return k >= NodeKind::_FirstStmt && k <= NodeKind::_LastStmt;
     }
 };
+
+} // namespace cc::ast

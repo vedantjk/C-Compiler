@@ -1,7 +1,9 @@
-#ifndef TOKEN_H
-#define TOKEN_H
+#pragma once
 
 #include <string>
+
+namespace cc::lexer
+{
 
 #define TOKEN_LIST                                                                                 \
     X(AUTO)                                                                                        \
@@ -125,4 +127,4 @@ class Token
     }
 };
 
-#endif
+} // namespace cc::lexer

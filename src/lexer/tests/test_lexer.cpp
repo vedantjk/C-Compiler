@@ -8,6 +8,9 @@
 #include <functional>
 #include <sstream>
 
+using namespace cc;
+using namespace cc::lexer;
+
 // ============================================================
 // Test infrastructure
 // ============================================================
@@ -25,7 +28,7 @@ std::vector<Token> tokenize(const std::string &input)
     std::ostringstream suppress;
     std::cerr.rdbuf(suppress.rdbuf());
 
-    Diagnostic::DiagnosticEngine diag;
+    diag::DiagnosticEngine diag;
     Lexer lexer(input, diag);
     auto tokens = lexer.generateTokens();
 
@@ -46,7 +49,7 @@ TokenizeResult tokenize_with_errors(const std::string &input)
     std::ostringstream capture;
     std::cerr.rdbuf(capture.rdbuf());
 
-    Diagnostic::DiagnosticEngine diag;
+    diag::DiagnosticEngine diag;
     Lexer lexer(input, diag);
     auto tokens = lexer.generateTokens();
     diag.print(); // flush diagnostics to captured stderr

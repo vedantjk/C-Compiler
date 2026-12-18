@@ -2,6 +2,9 @@
 #include <string>
 #include <variant>
 
+namespace cc::tacky
+{
+
 enum class ConstantType
 {
     INT,
@@ -88,3 +91,5 @@ inline ConstantType typeOf(const TackyVal &v)
 {
     return std::visit([](const auto &x) { return x.type; }, v);
 }
+
+} // namespace cc::tacky

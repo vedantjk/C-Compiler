@@ -3,6 +3,9 @@
 #include "Statement.h"
 #include <ostream>
 
+namespace cc::ast
+{
+
 class ContinueStmt : public Statement
 {
 
@@ -21,3 +24,5 @@ class ContinueStmt : public Statement
         out << "continue;";
     }
 };
+
+} // namespace cc::ast

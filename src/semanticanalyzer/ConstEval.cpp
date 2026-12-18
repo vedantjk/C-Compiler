@@ -1,5 +1,11 @@
 #include "SemanticAnalyzer.h"
 
+namespace cc::sema
+{
+using namespace cc::types;
+using namespace cc::ast;
+using namespace cc::diag;
+
 bool SemanticAnalyzer::evalConstDouble(const Expression *e, double &out)
 {
     switch (e->getKind())
@@ -275,7 +281,7 @@ bool SemanticAnalyzer::foldStaticObjectAddr(const Expression *e, std::string &la
         long long idx;
         if (!evalConstInt(sub->index.get(), idx))
             return false;
-        const auto ptr = std::dynamic_pointer_cast<PointerType>(sub->lvalue->resolvedType);
+        const auto ptr = dyn_pointer_cast<PointerType>(sub->lvalue->resolvedType);
         if (!ptr)
             return false;
         label = std::move(base);
@@ -337,7 +343,7 @@ bool SemanticAnalyzer::foldStaticAddr(const Expression *e, std::string &label, l
             long long idx;
             if (!evalConstInt(sub->index.get(), idx))
                 return false;
-            const auto ptr = std::dynamic_pointer_cast<PointerType>(sub->lvalue->resolvedType);
+            const auto ptr = dyn_pointer_cast<PointerType>(sub->lvalue->resolvedType);
             if (!ptr)
                 return false;
             label = std::move(base);
@@ -379,7 +385,7 @@ bool SemanticAnalyzer::foldStaticAddr(const Expression *e, std::string &label, l
         long long idx;
         if (foldStaticAddr(b->left.get(), base, baseOff) && evalConstInt(b->right.get(), idx))
         {
-            const auto ptr = std::dynamic_pointer_cast<PointerType>(b->left->resolvedType);
+            const auto ptr = dyn_pointer_cast<PointerType>(b->left->resolvedType);
             if (!ptr)
                 return false;
             label = std::move(base);
@@ -389,7 +395,7 @@ bool SemanticAnalyzer::foldStaticAddr(const Expression *e, std::string &label, l
         if (b->binaryOp == "+" && evalConstInt(b->left.get(), idx) &&
             foldStaticAddr(b->right.get(), base, baseOff))
         {
-            const auto ptr = std::dynamic_pointer_cast<PointerType>(b->right->resolvedType);
+            const auto ptr = dyn_pointer_cast<PointerType>(b->right->resolvedType);
             if (!ptr)
                 return false;
             label = std::move(base);
@@ -441,3 +447,5 @@ bool SemanticAnalyzer::isConstantInitializer(const Expression *e)
     }
     return false;
 }
+
+} // namespace cc::sema

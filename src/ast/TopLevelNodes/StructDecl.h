@@ -5,9 +5,12 @@
 
 #include <vector>
 
+namespace cc::ast
+{
+
 struct StructField
 {
-    std::shared_ptr<Type> type;
+    std::shared_ptr<types::Type> type;
     std::string name;
     int line;
     int column;
@@ -19,13 +22,13 @@ class StructDecl : public TopLevelNode
   public:
     std::string name;
     std::vector<StructField> fields;
-    std::shared_ptr<Type> baseType;
+    std::shared_ptr<types::Type> baseType;
     // A definition `struct s { ... };` is complete; a forward declaration
     // `struct s;` only introduces the tag and is incomplete (empty fields).
     bool isComplete;
 
     StructDecl(std::string name, std::vector<StructField> fields, int line, int col,
-               std::shared_ptr<Type> baseType, bool isComplete = true)
+               std::shared_ptr<types::Type> baseType, bool isComplete = true)
         : TopLevelNode(NodeKind::StructDecl, line, col), name(std::move(name)),
           fields(std::move(fields)), baseType(std::move(baseType)), isComplete(isComplete)
     {
@@ -52,3 +55,5 @@ class StructDecl : public TopLevelNode
         out << "};";
     }
 };
+
+} // namespace cc::ast

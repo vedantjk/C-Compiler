@@ -2,6 +2,9 @@
 #include "Expressions.h"
 
 #include <vector>
+
+namespace cc::ast
+{
 class InitExpr : public Expression
 {
   public:
@@ -27,3 +30,5 @@ class InitExpr : public Expression
         out << "}";
     }
 };
+
+} // namespace cc::ast

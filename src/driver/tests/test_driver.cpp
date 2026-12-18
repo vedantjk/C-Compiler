@@ -13,6 +13,9 @@
 #include <string>
 #include <vector>
 
+using namespace cc::driver;
+using namespace cc::tacky;
+
 // ============================================================
 // Test infrastructure
 // ============================================================
@@ -20,15 +23,15 @@
 static int g_checks = 0;
 static int g_failures = 0;
 
-#define CHECK(cond)                                                          \
-    do                                                                       \
-    {                                                                        \
-        ++g_checks;                                                          \
-        if (!(cond))                                                         \
-        {                                                                    \
-            ++g_failures;                                                    \
-            std::cerr << "  FAIL: " << __LINE__ << ": " << #cond << "\n";   \
-        }                                                                    \
+#define CHECK(cond)                                                                                \
+    do                                                                                             \
+    {                                                                                              \
+        ++g_checks;                                                                                \
+        if (!(cond))                                                                               \
+        {                                                                                          \
+            ++g_failures;                                                                          \
+            std::cerr << "  FAIL: " << __LINE__ << ": " << #cond << "\n";                          \
+        }                                                                                          \
     } while (0)
 
 static DriverParseResult parse(std::initializer_list<const char *> flags)
@@ -142,22 +145,19 @@ static void test_optimization_flags()
         CHECK(flags.eliminateUnreachableCode);
     }
     {
-        const OptimizationFlags &flags =
-            parse({"--propagate-copies", "x.c"}).options.optFlags;
+        const OptimizationFlags &flags = parse({"--propagate-copies", "x.c"}).options.optFlags;
         CHECK(!flags.foldConstants);
         CHECK(flags.propagateCopies);
     }
     {
-        const OptimizationFlags &flags =
-            parse({"--eliminate-dead-stores", "x.c"}).options.optFlags;
+        const OptimizationFlags &flags = parse({"--eliminate-dead-stores", "x.c"}).options.optFlags;
         CHECK(!flags.foldConstants);
         CHECK(flags.eliminateDeadStores);
     }
 
     // -O0 then a single pass: only that pass is on.
     {
-        const OptimizationFlags &flags =
-            parse({"-O0", "--fold-constants", "x.c"}).options.optFlags;
+        const OptimizationFlags &flags = parse({"-O0", "--fold-constants", "x.c"}).options.optFlags;
         CHECK(flags.foldConstants);
         CHECK(!flags.eliminateUnreachableCode);
         CHECK(!flags.propagateCopies);

@@ -6,6 +6,9 @@
 #include <memory>
 #include <ostream>
 
+namespace cc::ast
+{
+
 class WhileStmt : public Statement
 {
   public:
@@ -39,3 +42,5 @@ class WhileStmt : public Statement
         out << "}";
     }
 };
+
+} // namespace cc::ast
