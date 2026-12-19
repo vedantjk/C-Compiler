@@ -4,6 +4,7 @@
 #include "token.h"
 #include <cctype>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -21,12 +22,20 @@ class Lexer
     int current = 0;
     int line = 1;
     int col = 1;
+    bool atBOL = true;
+    bool allowPreprocessorDirectives = true;
+    std::shared_ptr<const std::string> currentFile;
+    std::unordered_map<std::string, std::shared_ptr<const std::string>> fileInternPool;
 
     static std::unordered_map<std::string, TokenType> keywords;
 
+    std::shared_ptr<const std::string> internFile(const std::string &name);
+
   public:
-    Lexer(std::string input, diag::DiagnosticEngine &diagnosticEngine)
-        : input(std::move(input)), diagnosticEngine(diagnosticEngine)
+    Lexer(std::string input, diag::DiagnosticEngine &diagnosticEngine,
+          bool allowPreprocessorDirectives = true)
+        : input(std::move(input)), diagnosticEngine(diagnosticEngine),
+          allowPreprocessorDirectives(allowPreprocessorDirectives)
     {
     }
 
@@ -71,6 +80,8 @@ class Lexer
     void Char();
 
     void comment();
+
+    void handleLineMarker(int hashCol);
 
     // ============================================================
     // Main dispatch — branches on the next char to pick a scanner

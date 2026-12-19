@@ -187,7 +187,8 @@ class Parser
     // caught at the two recovery boundaries in ParseProgram/parseBlockStmt.
     // ============================================================
 
-    [[noreturn]] void error(int line, int col, const std::string &message);
+    [[noreturn]] void error(int line, int col, const std::string &message,
+                            const std::string &file = "");
 
     [[noreturn]] void errorAt(const lexer::Token &tok, const std::string &message);
 

@@ -1,12 +1,13 @@
 #pragma once
 
-#include "driver/DriverOptions.h"
 #include "preprocessor/PPToken.h"
+#include "support/LangOptions.h"
 #include "utils/diagnostic.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -20,12 +21,11 @@ struct PPOptions
 {
     std::vector<std::string> includeDirs;       // -I search paths, in order
     std::vector<std::string> systemIncludeDirs; // system <...> search paths
-    std::vector<driver::MacroDefine> defines;   // -D definitions (used if macroActions is empty)
-    std::vector<std::string> undefines;         // -U undefinitions (used if macroActions is empty)
-    std::vector<driver::MacroAction> macroActions; // ordered interleaved -D / -U actions
-    driver::TargetTriple target = driver::TargetTriple::X86_64Linux;
-    driver::CStandard stdMode = driver::CStandard::C89;
+    std::vector<MacroAction> macroActions;      // ordered interleaved -D / -U actions
+    TargetTriple target = TargetTriple::X86_64Linux;
+    CStandard stdMode = CStandard::C89;
     bool useBuiltinHeaders = true;
+    bool emitLineMarkers = false; // emit `# <line> "<file>"` linemarkers in serialized output
 };
 
 // Zero-dependency ISO C preprocessor implementing translation phases 1–4:
@@ -37,14 +37,17 @@ struct PPOptions
 // state for a single translation unit.
 class Preprocessor
 {
+    using RefillFn = std::function<bool(std::deque<PPToken> &)>;
+
     diag::DiagnosticEngine &diag_;
     PPOptions opts_;
-    std::unordered_map<std::string, MacroDef> macros_;
-    std::unordered_map<std::string, std::vector<std::optional<MacroDef>>> macroStacks_;
+    std::unordered_map<std::string, std::shared_ptr<const MacroDef>> macros_;
+    std::unordered_map<std::string, std::vector<std::shared_ptr<const MacroDef>>> macroStacks_;
     std::unordered_set<std::string> pragmaOnceFiles_;
     std::unordered_map<std::string, SharedFileName> fileInternPool_;
     int includeDepth_ = 0;
     int expandDepth_ = 0;
+    bool inMacroArgRefill_ = false;
     size_t expansionSteps_ = 0;
     size_t expansionTokensProduced_ = 0;
     bool fatalAborted_ = false;
@@ -57,10 +60,12 @@ class Preprocessor
         bool anyTaken = false;
         bool sawElse = false;
         int64_t line = 1;
+        SharedFileName file;
     };
 
     // --- Reporting & helpers ------------------------------------------------
-    void error(int64_t line, int col, const std::string &msg);
+    void error(int64_t line, int col, const std::string &msg, const std::string &file = "");
+    void warn(int64_t line, int col, const std::string &msg, const std::string &file = "");
     SharedFileName internFile(const std::string &name);
     bool isPlainCharUnsigned() const;
 
@@ -88,6 +93,8 @@ class Preprocessor
                        std::vector<PPToken> &out);
     void handleLine(const std::vector<PPToken> &lineTokens, int64_t physLine,
                     SharedFileName &logicalFile, int64_t &lineDelta);
+    void handleGnuLineMarker(const std::vector<PPToken> &lineTokens, int64_t physLine,
+                             SharedFileName &logicalFile, int64_t &lineDelta);
     void handlePragma(const std::vector<PPToken> &lineTokens, const std::string &physicalFileKey);
 
     // --- Builtin & filesystem #include resolution ---------------------------
@@ -99,7 +106,7 @@ class Preprocessor
     std::vector<PPToken> expandTokens(const std::vector<PPToken> &input,
                                       bool allowMultilineArgs = true, bool inIfExpr = false);
     void expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &out, bool allowMultilineArgs,
-                    bool inIfExpr = false);
+                    bool inIfExpr = false, const RefillFn &refill = {});
     std::vector<PPToken> substituteArgs(const MacroDef &macro,
                                         const std::vector<std::vector<PPToken>> &args,
                                         const PPToken &callSite, bool inIfExpr);
@@ -108,7 +115,8 @@ class Preprocessor
     PPToken pastePair(const PPToken &lhs, const PPToken &rhs, const PPToken &loc);
 
     // --- #if / #elif expression evaluator (ExprEval.cpp) --------------------
-    bool evalIfCondition(const std::vector<PPToken> &exprTokens, int64_t line, int col);
+    bool evalIfCondition(const std::vector<PPToken> &exprTokens, int64_t line, int col,
+                         const std::string &file = "");
     std::vector<PPToken> prepareIfExprTokens(const std::vector<PPToken> &exprTokens);
 
   public:
@@ -117,7 +125,7 @@ class Preprocessor
     std::vector<PPToken> preprocessToTokens(const std::string &source, const std::string &filename);
     std::string preprocess(const std::string &source, const std::string &filename);
 
-    static std::string serialize(const std::vector<PPToken> &tokens);
+    static std::string serialize(const std::vector<PPToken> &tokens, bool emitLineMarkers = false);
 };
 
 } // namespace cc::pp

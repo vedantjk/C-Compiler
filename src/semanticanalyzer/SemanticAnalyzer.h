@@ -97,6 +97,7 @@ class SemanticAnalyzer
     diag::DiagnosticEngine &diag;
     types::TypeContext &typeCtx_;
     std::shared_ptr<types::Type> currentReturnType;
+    std::shared_ptr<const std::string> currentFile;
     int loopLabel = 0;
     int labelCounter = 0;
     int structCounter = 0;

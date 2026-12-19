@@ -1340,6 +1340,70 @@ void test_parser_readiness()
     });
 }
 
+void test_linemarkers_and_stray_hash()
+{
+    TEST("linemarker updates token file and line", {
+        auto t = tokenize("# 42 \"hdr.h\"\nint x;\n# 10 \"main.c\" 2\nint y;\n");
+        EXPECT_TOKEN(t, 0, "INT int");
+        EXPECT(t[0].line == 42);
+        EXPECT(t[0].fileName() == "hdr.h");
+        EXPECT_TOKEN(t, 1, "IDENTIFIER x");
+        EXPECT(t[1].line == 42);
+        EXPECT(t[1].fileName() == "hdr.h");
+        EXPECT_TOKEN(t, 3, "INT int");
+        EXPECT(t[3].line == 10);
+        EXPECT(t[3].fileName() == "main.c");
+        return true;
+    });
+    TEST("GCC # 0 linemarker and INT_MAX saturation do not overflow", {
+        auto t = tokenize("# 0 \"<built-in>\"\nint a;\n# 2147483647 \"big.c\"\nint b;\nint c;\n");
+        EXPECT_TOKEN(t, 0, "INT int");
+        EXPECT(t[0].line == 1);
+        EXPECT(t[0].fileName() == "<built-in>");
+        // After # 2147483647, advancing past newlines must saturate without UB.
+        bool sawC = false;
+        for (const auto &tok : t)
+            if (tok.type == IDENTIFIER && tok.lexeme == "c")
+            {
+                sawC = true;
+                EXPECT(tok.line == 2147483647);
+                EXPECT(tok.fileName() == "big.c");
+            }
+        EXPECT(sawC);
+        return true;
+    });
+    TEST("mid-line and indented stray '#' report lexer error instead of eating line", {
+        auto r = tokenize_with_errors("int y = 1 # + 2;\n # 7\nint z;");
+        EXPECT(!r.errors.empty());
+        // Tokens after stray '#' must NOT be silently eaten, and ` # 7` must
+        // NOT be treated as a linemarker.
+        bool sawPlus = false;
+        bool sawSeven = false;
+        for (const auto &tok : r.tokens)
+        {
+            if (tok.type == PLUS)
+                sawPlus = true;
+            if (tok.type == CONSTANT && tok.lexeme == "7")
+                sawSeven = true;
+        }
+        EXPECT(sawPlus);
+        EXPECT(sawSeven);
+        return true;
+    });
+    TEST("strict lexer mode rejects column-1 non-linemarker '#'", {
+        diag::DiagnosticEngine diag;
+        Lexer lexer("# bogus\nint ok;", diag, /*allowPreprocessorDirectives=*/false);
+        auto toks = lexer.generateTokens();
+        EXPECT(diag.hasErrors());
+        bool sawBogus = false;
+        for (const auto &tok : toks)
+            if (tok.type == IDENTIFIER && tok.lexeme == "bogus")
+                sawBogus = true;
+        EXPECT(sawBogus);
+        return true;
+    });
+}
+
 // ============================================================
 // main
 // ============================================================
@@ -1365,6 +1429,7 @@ int main()
     test_number_edge_cases();
     test_operator_disambiguation();
     test_parser_readiness();
+    test_linemarkers_and_stray_hash();
 
     std::cerr << "\n====================" << std::endl;
     std::cerr << "Passed: " << g_passed << "/" << g_total << std::endl;

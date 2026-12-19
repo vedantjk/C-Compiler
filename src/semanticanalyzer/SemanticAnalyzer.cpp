@@ -6,9 +6,27 @@ using namespace cc::types;
 using namespace cc::ast;
 using namespace cc::diag;
 
+namespace
+{
+struct FileScopeGuard
+{
+    std::shared_ptr<const std::string> &slot;
+    std::shared_ptr<const std::string> prev;
+    FileScopeGuard(std::shared_ptr<const std::string> &s,
+                   const std::shared_ptr<const std::string> &f)
+        : slot(s), prev(s)
+    {
+        if (f)
+            slot = f;
+    }
+    ~FileScopeGuard() { slot = std::move(prev); }
+};
+} // namespace
+
 void SemanticAnalyzer::error(int line, int col, const std::string &msg)
 {
-    diag.report(diag::DiagLevel::SEMANTIC, {line, col}, msg);
+    diag.report(diag::DiagLevel::SEMANTIC, {line, col, currentFile ? *currentFile : std::string{}},
+                msg);
 }
 
 void SemanticAnalyzer::check(const std::string &name, const std::shared_ptr<Symbol> &symbol,
@@ -684,8 +702,10 @@ void SemanticAnalyzer::analyzeFunctionDeclStmt(FunctionDeclStmt &stmt)
 
 void SemanticAnalyzer::analyzeStatements(BlockStmt &blockStmt)
 {
+    FileScopeGuard blockFileGuard(currentFile, blockStmt.file);
     for (auto &statement : blockStmt.statements)
     {
+        FileScopeGuard stmtFileGuard(currentFile, statement->file);
         switch (statement->getKind())
         {
         case NodeKind::DeclareStmt:
@@ -840,6 +860,7 @@ void SemanticAnalyzer::validate(Program &program)
 {
     for (auto &node : program.nodes)
     {
+        FileScopeGuard fileGuard(currentFile, node->file);
         if (auto *x = dyn_cast<Function>(node.get()))
         {
             analyzeFunction(*x);

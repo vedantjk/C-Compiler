@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 
 namespace cc::lexer
@@ -114,11 +115,15 @@ class Token
     std::string lexeme;
     int line;
     int col;
+    std::shared_ptr<const std::string> file;
 
-    Token(TokenType type, std::string lexeme, int line, int col)
-        : type(type), lexeme(lexeme), line(line), col(col)
+    Token(TokenType type, std::string lexeme, int line, int col,
+          std::shared_ptr<const std::string> file = nullptr)
+        : type(type), lexeme(std::move(lexeme)), line(line), col(col), file(std::move(file))
     {
     }
+
+    std::string fileName() const { return file ? *file : std::string{}; }
 
     std::string toString() const
     {

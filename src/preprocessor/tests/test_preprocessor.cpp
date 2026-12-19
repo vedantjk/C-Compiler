@@ -12,7 +12,6 @@
 
 using namespace cc;
 using namespace cc::diag;
-using namespace cc::driver;
 using namespace cc::pp;
 
 namespace
@@ -237,9 +236,9 @@ void testDirectivesPredefinedAndIncludes()
     PPOptions opts;
     opts.target = TargetTriple::AArch64MacOS;
     opts.stdMode = CStandard::C11;
-    opts.defines.push_back({"CLI_VAL", "77"});
-    opts.defines.push_back({"DROP_ME", "1"});
-    opts.undefines.push_back("DROP_ME");
+    opts.macroActions.push_back({true, "CLI_VAL", "77"});
+    opts.macroActions.push_back({true, "DROP_ME", "1"});
+    opts.macroActions.push_back({false, "DROP_ME", ""});
     CC_CHECK(norm(runPP("#if defined(__aarch64__) && defined(__APPLE__) && !defined(__x86_64__)\n"
                         "#if __STDC__ == 1 && __STDC_VERSION__ == 201112L && !defined(DROP_ME)\n"
                         "int v = CLI_VAL;\n"
@@ -647,6 +646,183 @@ void testConformanceAndSafetyFixes()
              "+ + - - / / a - > b x . 1");
 }
 
+void testLocationsDiagnosticsAndDirectivesInArgs()
+{
+    namespace fs = std::filesystem;
+    const fs::path tmpDir = makeUniqueTempDir("cc89_pp_loc_test");
+    TempDirGuard guard{tmpDir};
+    fs::create_directories(tmpDir);
+
+    {
+        std::ofstream f(tmpDir / "bad.h");
+        f << "int ok1;\n"
+             "int ok2;\n"
+             "#error boom inside header\n";
+    }
+    {
+        std::ofstream f(tmpDir / "warn.h");
+        f << "int ok;\n"
+             "#warning care in header\n";
+    }
+    {
+        std::ofstream f(tmpDir / "good.h");
+        f << "int from_hdr_1;\n"
+             "int from_hdr_2;\n";
+    }
+    {
+        std::ofstream f(tmpDir / "arg_piece.h");
+        f << "40 + 2\n";
+    }
+
+    // M4: error inside an included header reports the header's filename, line,
+    // and source snippet (not the main file's line 3).
+    {
+        PPOptions opts;
+        opts.includeDirs.push_back(tmpDir.string());
+        const std::string mainSrc = "#include \"bad.h\"\nint main_line_2;\nint main_line_3;\n";
+        DiagnosticEngine diag("main.c", mainSrc);
+        Preprocessor pp(diag, opts);
+        pp.preprocess(mainSrc, "main.c");
+        CC_CHECK(diag.hasErrors());
+        CC_CHECK(diag.errorCount() == 1);
+        const auto &err = diag.getErrors()[0];
+        CC_CHECK(err.location.line == 3);
+        CC_CHECK(err.location.file.find("bad.h") != std::string::npos);
+        std::ostringstream oss;
+        diag.print(oss);
+        const std::string printed = oss.str();
+        CC_CHECK(printed.find("bad.h:3:") != std::string::npos);
+        CC_CHECK(printed.find("error: #error boom inside header") != std::string::npos);
+        CC_CHECK(printed.find("#error boom inside header") != std::string::npos);
+    }
+
+    // M4: #warning routes through DiagnosticEngine as Severity::Warning without
+    // setting hasErrors(), attributed to the header's file and line.
+    {
+        PPOptions opts;
+        opts.includeDirs.push_back(tmpDir.string());
+        const std::string mainSrc = "#include \"warn.h\"\nint after;\n";
+        DiagnosticEngine diag("main.c", mainSrc);
+        Preprocessor pp(diag, opts);
+        const std::string out = pp.preprocess(mainSrc, "main.c");
+        CC_CHECK(!diag.hasErrors());
+        CC_CHECK(diag.hasWarnings());
+        CC_CHECK(diag.warningCount() == 1);
+        const auto &w = diag.getWarnings()[0];
+        CC_CHECK(w.severity == Severity::Warning);
+        CC_CHECK(w.location.line == 2);
+        CC_CHECK(w.location.file.find("warn.h") != std::string::npos);
+        std::ostringstream oss;
+        diag.print(oss);
+        CC_CHECK(oss.str().find("warning: #warning care in header") != std::string::npos);
+        CC_CHECK(norm(out) == "int ok; int after;");
+    }
+
+    // C3: emitLineMarkers emits exact `# <line> "<file>"` markers across
+    // multi-line comments, backslash-newline splices, #include, multi-line
+    // macro calls, and inactive #if 0 branches.
+    {
+        PPOptions opts;
+        opts.includeDirs.push_back(tmpDir.string());
+        opts.emitLineMarkers = true;
+        const std::string src = "/* line 1\n"
+                                "   line 2 */\n"
+                                "int after_comment;\n"
+                                "#include \"good.h\"\n"
+                                "int after_include;\n"
+                                "#define ADD(a, b) ((a) + (b))\n"
+                                "int sum = ADD(\n"
+                                "    1,\n"
+                                "    2\n"
+                                ");\n"
+                                "#if 0\n"
+                                "#include \"nonexistent.h\"\n"
+                                "#endif\n"
+                                "int final_line;\n";
+        const std::string out = runPP(src, opts, /*expectError=*/false, "main.c");
+        CC_CHECK(out.find("# 3 \"main.c\"\nint after_comment;") != std::string::npos);
+        CC_CHECK(out.find("good.h\"\nint from_hdr_1;") != std::string::npos);
+        CC_CHECK(out.find("# 5 \"main.c\"\nint after_include;") != std::string::npos);
+        CC_CHECK(out.find("# 14 \"main.c\"\nint final_line;") != std::string::npos);
+    }
+
+    // C3: GNU linemarkers (`# 33 "from_i.c" 1` and GCC 11+ `# 0 "<built-in>"`) are accepted.
+    CC_CHECK(norm(runPP("# 0 \"<built-in>\"\n"
+                        "# 33 \"from_i.c\" 1\n"
+                        "int ln = __LINE__;\n"
+                        "char *fn = __FILE__;\n")) == "int ln = 33; char *fn = \"from_i.c\";");
+
+    // B3 regression: macro-expanded '#' at start of line must be indented so
+    // the lexer never misinterprets `# 7` as a linemarker.
+    {
+        PPOptions opts;
+        opts.emitLineMarkers = true;
+        const std::string out = runPP("#define H #\nH 7\n", opts, /*expectError=*/false, "t.c");
+        CC_CHECK(out.find("\n # 7") != std::string::npos);
+    }
+
+    // B1 regression (ASan UAF check): #undef, #define, and #pragma pop_macro
+    // targeting the in-flight macro inside its own argument list must remain
+    // memory-safe and preserve the original macro's definition for the call.
+    CC_CHECK(norm(runPP("#define F(x) [x]\n"
+                        "F(\n"
+                        "#undef F\n"
+                        "1)\n"
+                        "#define G(x) (x + 1)\n"
+                        "G(\n"
+                        "#undef G\n"
+                        "#define G(a, b) (a - b)\n"
+                        "5)\n"
+                        "#define P(x) {x}\n"
+                        "#pragma push_macro(\"P\")\n"
+                        "#undef P\n"
+                        "#define P(x) <x>\n"
+                        "P(\n"
+                        "#pragma pop_macro(\"P\")\n"
+                        "9)\n")) == "[1] (5 + 1) <9>");
+
+    // M5: conditional directives (#ifdef/#else/#endif, nested #if, #define,
+    // and #include) inside multi-line function-like macro argument lists.
+    {
+        PPOptions opts;
+        opts.includeDirs.push_back(tmpDir.string());
+        CC_CHECK(norm(runPP("#define CALL(a, b) ((a) + (b))\n"
+                            "#define USE_B 1\n"
+                            "int r1 = CALL(10,\n"
+                            "#ifdef USE_B\n"
+                            "    20\n"
+                            "#else\n"
+                            "    99\n"
+                            "#endif\n"
+                            ");\n"
+                            "int r2 = CALL(10,\n"
+                            "#ifdef NOT_DEF\n"
+                            "    99\n"
+                            "#else\n"
+                            "    30\n"
+                            "#endif\n"
+                            ");\n"
+                            "int r3 = CALL(1,\n"
+                            "#include \"arg_piece.h\"\n"
+                            ");\n",
+                            opts)) ==
+                 "int r1 = ((10) + (20)); int r2 = ((10) + (30)); int r3 = ((1) + (40 + 2));");
+
+        // Nested #if inside a macro argument that also alters comma count.
+        CC_CHECK(norm(runPP("#define PAIR(a, b) ((a) * (b))\n"
+                            "int p = PAIR(\n"
+                            "#if 1\n"
+                            "    3,\n"
+                            "  #if 0\n"
+                            "    999\n"
+                            "  #else\n"
+                            "    4\n"
+                            "  #endif\n"
+                            "#endif\n"
+                            ");\n")) == "int p = ((3) * (4));");
+    }
+}
+
 } // namespace
 
 int main()
@@ -659,6 +835,7 @@ int main()
     testDirectivesPredefinedAndIncludes();
     testPragmaOnceAndMacroStack();
     testConformanceAndSafetyFixes();
+    testLocationsDiagnosticsAndDirectivesInArgs();
     std::cout << "test_preprocessor: all assertions passed\n";
     return 0;
 }

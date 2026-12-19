@@ -256,6 +256,7 @@ class IfExprParser
     diag::DiagnosticEngine &diag_;
     int64_t line_;
     int col_;
+    std::string file_;
     bool plainCharUnsigned_;
     int depth_ = 0;
     bool hadError_ = false;
@@ -277,7 +278,10 @@ class IfExprParser
                               ? std::numeric_limits<int>::max()
                               : (rawLine < 1 ? 1 : static_cast<int>(rawLine));
             const int c = pos_ < tokens_.size() ? tokens_[pos_].col : col_;
-            diag_.report(diag::DiagLevel::PREPROCESSOR, {l, c}, msg);
+            const std::string &f = (pos_ < tokens_.size() && !tokens_[pos_].fileName().empty())
+                                       ? tokens_[pos_].fileName()
+                                       : file_;
+            diag_.report(diag::DiagLevel::PREPROCESSOR, {l, c, f}, msg);
         }
     }
 
@@ -661,8 +665,8 @@ class IfExprParser
 
   public:
     IfExprParser(const std::vector<PPToken> &tokens, diag::DiagnosticEngine &diag, int64_t line,
-                 int col, bool plainCharUnsigned)
-        : tokens_(tokens), diag_(diag), line_(line), col_(col),
+                 int col, std::string file, bool plainCharUnsigned)
+        : tokens_(tokens), diag_(diag), line_(line), col_(col), file_(std::move(file)),
           plainCharUnsigned_(plainCharUnsigned)
     {
     }
@@ -696,12 +700,13 @@ std::vector<PPToken> Preprocessor::prepareIfExprTokens(const std::vector<PPToken
     return out;
 }
 
-bool Preprocessor::evalIfCondition(const std::vector<PPToken> &exprTokens, int64_t line, int col)
+bool Preprocessor::evalIfCondition(const std::vector<PPToken> &exprTokens, int64_t line, int col,
+                                   const std::string &file)
 {
     auto ready = prepareIfExprTokens(exprTokens);
     if (fatalAborted_ || (diag_.hasErrors() && ready.empty()))
         return false;
-    IfExprParser parser(ready, diag_, line, col, isPlainCharUnsigned());
+    IfExprParser parser(ready, diag_, line, col, file, isPlainCharUnsigned());
     return parser.evaluate();
 }
 

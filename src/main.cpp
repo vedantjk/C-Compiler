@@ -68,26 +68,29 @@ static int run(const cc::driver::DriverOptions &opts)
     buffer << inputFile.rdbuf();
     inputFile.close();
 
+    const std::string originalSource = buffer.str();
+
     cc::pp::PPOptions ppOpts;
     ppOpts.includeDirs = opts.includeDirs;
-    ppOpts.defines = opts.defines;
-    ppOpts.undefines = opts.undefines;
     ppOpts.macroActions = opts.macroActions;
     ppOpts.target = opts.target;
     ppOpts.stdMode = opts.stdMode;
+    ppOpts.emitLineMarkers = (opts.stage != DriverStage::Preprocess);
 
-    diag::DiagnosticEngine ppDiag{inputSourcePath, buffer.str()};
-    cc::pp::Preprocessor preprocessor{ppDiag, std::move(ppOpts)};
-    const std::string preprocessedText = preprocessor.preprocess(buffer.str(), inputSourcePath);
+    diag::DiagnosticEngine diagnosticEngine{inputSourcePath, originalSource};
+    cc::pp::Preprocessor preprocessor{diagnosticEngine, std::move(ppOpts)};
+    const std::string preprocessedText = preprocessor.preprocess(originalSource, inputSourcePath);
 
-    if (ppDiag.hasErrors())
+    if (diagnosticEngine.hasErrors())
     {
-        ppDiag.print();
+        diagnosticEngine.print();
         return 1;
     }
 
     if (opts.stage == DriverStage::Preprocess)
     {
+        if (diagnosticEngine.hasWarnings())
+            diagnosticEngine.print();
         if (opts.outputPath.empty() || opts.outputPath == "-")
         {
             std::cout << preprocessedText;
@@ -101,8 +104,7 @@ static int run(const cc::driver::DriverOptions &opts)
         return 0;
     }
 
-    diag::DiagnosticEngine diagnosticEngine{inputSourcePath, preprocessedText};
-    Lexer lexer{preprocessedText, diagnosticEngine};
+    Lexer lexer{preprocessedText, diagnosticEngine, /*allowPreprocessorDirectives=*/false};
     auto tokens = lexer.generateTokens();
 
     if (diagnosticEngine.hasErrors())
@@ -113,6 +115,8 @@ static int run(const cc::driver::DriverOptions &opts)
 
     if (opts.stage == DriverStage::Lex)
     {
+        if (diagnosticEngine.hasWarnings())
+            diagnosticEngine.print();
         for (const auto &token : tokens)
             std::cout << token.toString() << "\n";
         return 0;
@@ -131,6 +135,8 @@ static int run(const cc::driver::DriverOptions &opts)
 
     if (opts.stage == DriverStage::Parse)
     {
+        if (diagnosticEngine.hasWarnings())
+            diagnosticEngine.print();
         if (opts.debugAST)
             dbg.print(*p);
         return 0;
@@ -153,6 +159,8 @@ static int run(const cc::driver::DriverOptions &opts)
             diagnosticEngine.print();
             return 1;
         }
+        if (diagnosticEngine.hasWarnings())
+            diagnosticEngine.print();
         if (opts.debugAST)
             dbg.print(*p);
 

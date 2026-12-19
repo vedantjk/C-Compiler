@@ -200,7 +200,8 @@ PPToken Preprocessor::pastePair(const PPToken &lhs, const PPToken &rhs, const PP
     {
         error(loc.line, loc.col,
               "pasting '" + lhs.text + "' and '" + rhs.text +
-                  "' does not give a valid preprocessing token");
+                  "' does not give a valid preprocessing token",
+              loc.fileName());
         PPToken fallback = lhs;
         fallback.text = combined;
         fallback.isPasteOp = false;
@@ -234,7 +235,8 @@ std::vector<PPToken> Preprocessor::applyTokenPasting(const std::vector<PPToken> 
         {
             if (out.empty() || i + 1 >= tokens.size())
             {
-                error(loc.line, loc.col, "'##' cannot appear at either end of a macro expansion");
+                error(loc.line, loc.col, "'##' cannot appear at either end of a macro expansion",
+                      loc.fileName());
                 ++i;
                 continue;
             }
@@ -294,7 +296,8 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
         if (addCount > kMaxExpansionTokens ||
             expansionTokensProduced_ > kMaxExpansionTokens - addCount)
         {
-            error(callSite.line, callSite.col, "macro expansion token limit exceeded");
+            error(callSite.line, callSite.col, "macro expansion token limit exceeded",
+                  callSite.fileName());
             fatalAborted_ = true;
             return false;
         }
@@ -324,7 +327,8 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
                 ++i;
                 continue;
             }
-            error(callSite.line, callSite.col, "'#' is not followed by a macro parameter");
+            error(callSite.line, callSite.col, "'#' is not followed by a macro parameter",
+                  callSite.fileName());
             continue;
         }
 
@@ -416,12 +420,13 @@ std::vector<PPToken> Preprocessor::substituteArgs(const MacroDef &macro,
 }
 
 void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &out,
-                              bool allowMultilineArgs, bool inIfExpr)
+                              bool allowMultilineArgs, bool inIfExpr, const RefillFn &refill)
 {
-    // At top-level (expandDepth_ == 0), track the frontier of unexpanded source
-    // tokens at the back of `queue` so expansion step and token budgets apply
-    // per top-level macro invocation rather than capping total file size.
-    const bool isTopLevel = (expandDepth_ == 0);
+    // At top-level (expandDepth_ == 0 and not inside a nested #include
+    // triggered by macro argument refill), track the frontier of unexpanded
+    // source tokens at the back of `queue` so expansion step and token budgets
+    // apply per top-level macro invocation rather than capping total file size.
+    const bool isTopLevel = (expandDepth_ == 0 && !inMacroArgRefill_);
     size_t frontierSize = queue.size();
 
     auto applyHideSet =
@@ -472,7 +477,7 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
             }
             if (queue.empty() || queue.front().kind != PPTokenKind::Ident)
             {
-                error(tok.line, tok.col, "expected macro name after 'defined'");
+                error(tok.line, tok.col, "expected macro name after 'defined'", tok.fileName());
                 return;
             }
             const std::string targetName = queue.front().text;
@@ -481,7 +486,7 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
             {
                 if (queue.empty() || !queue.front().isPunct(")"))
                 {
-                    error(tok.line, tok.col, "expected ')' after 'defined(...'");
+                    error(tok.line, tok.col, "expected ')' after 'defined(...'", tok.fileName());
                     return;
                 }
                 queue.pop_front();
@@ -512,12 +517,15 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
             continue;
         }
 
-        // macros_ is never mutated during macro expansion, so a const& is safe.
-        const MacroDef &macro = it->second;
+        // Hold a shared_ptr to the immutable MacroDef so directives processed
+        // during macro-argument refill (#undef/#define/#pragma pop_macro) can
+        // never invalidate or mutate this in-flight macro invocation.
+        const std::shared_ptr<const MacroDef> macroPtr = it->second;
+        const MacroDef &macro = *macroPtr;
 
         if (++expansionSteps_ > kMaxExpansionSteps)
         {
-            error(tok.line, tok.col, "macro expansion limit exceeded");
+            error(tok.line, tok.col, "macro expansion limit exceeded", tok.fileName());
             fatalAborted_ = true;
             return;
         }
@@ -557,7 +565,7 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
             if (replaced.size() > kMaxExpansionTokens ||
                 expansionTokensProduced_ > kMaxExpansionTokens - replaced.size())
             {
-                error(tok.line, tok.col, "macro expansion token limit exceeded");
+                error(tok.line, tok.col, "macro expansion token limit exceeded", tok.fileName());
                 fatalAborted_ = true;
                 return;
             }
@@ -602,8 +610,23 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
         bool sawClose = false;
         PPToken closeParen;
 
-        while (!queue.empty())
+        while (!sawClose)
         {
+            if (queue.empty())
+            {
+                if (refill)
+                {
+                    const size_t before = queue.size();
+                    if (refill(queue))
+                    {
+                        if (isTopLevel)
+                            frontierSize += (queue.size() - before);
+                        continue;
+                    }
+                }
+                break;
+            }
+
             PPToken t = std::move(queue.front());
             queue.pop_front();
 
@@ -643,9 +666,13 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
             }
         }
 
+        if (fatalAborted_)
+            return;
+
         if (!sawClose)
         {
-            error(tok.line, tok.col, "unterminated invocation of macro '" + macro.name + "'");
+            error(tok.line, tok.col, "unterminated invocation of macro '" + macro.name + "'",
+                  tok.fileName());
             return;
         }
 
@@ -670,8 +697,8 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
         {
             if (rawArgs.size() < macro.params.size())
             {
-                error(tok.line, tok.col,
-                      "too few arguments to variadic macro '" + macro.name + "'");
+                error(tok.line, tok.col, "too few arguments to variadic macro '" + macro.name + "'",
+                      tok.fileName());
                 continue;
             }
             if (rawArgs.size() == macro.params.size())
@@ -681,7 +708,8 @@ void Preprocessor::expandInto(std::deque<PPToken> &queue, std::vector<PPToken> &
         {
             error(tok.line, tok.col,
                   "macro '" + macro.name + "' expects " + std::to_string(macro.params.size()) +
-                      " argument(s), got " + std::to_string(rawArgs.size()));
+                      " argument(s), got " + std::to_string(rawArgs.size()),
+                  tok.fileName());
             continue;
         }
 
@@ -719,7 +747,8 @@ std::vector<PPToken> Preprocessor::expandTokens(const std::vector<PPToken> &inpu
     {
         const int64_t line = input.empty() ? 1 : input.front().line;
         const int col = input.empty() ? 1 : input.front().col;
-        error(line, col, "macro expansion nesting too deep");
+        const std::string &file = input.empty() ? std::string{} : input.front().fileName();
+        error(line, col, "macro expansion nesting too deep", file);
         fatalAborted_ = true;
         return {};
     }

@@ -6,6 +6,7 @@
 // bools), not any of the TACKY/codegen machinery, so driver tests can link it
 // standalone without the rest of the compiler.
 
+#include "support/LangOptions.h"
 #include "tacky/OptimizationFlags.h"
 
 #include <string>
@@ -13,6 +14,11 @@
 
 namespace cc::driver
 {
+
+using cc::CStandard;
+using cc::MacroAction;
+using cc::MacroDefine;
+using cc::TargetTriple;
 
 // Pipeline stages, in execution order. Lex..Tacky stop early after printing
 // an intermediate result (debug aids kept 100% compatible with tools/tt.py);
@@ -28,40 +34,6 @@ enum class DriverStage
     EmitAsm,       // -S: write assembly to a file ('-o -' means stdout)
     CompileObject, // -c: assemble to an object file with gcc
     LinkExecutable // --compile (default): assemble + link with gcc
-};
-
-// The -std= dialect. cc89 is C89-first, so the default is C89; the preprocessor
-// uses this for __STDC_VERSION__ and standard-mode behavior.
-enum class CStandard
-{
-    C89,
-    C99,
-    C11,
-    C23
-};
-
-// --target= triples. Only X86_64Linux has codegen today; isTargetImplemented()
-// reports that, and the driver rejects the others before codegen starts.
-enum class TargetTriple
-{
-    X86_64Linux, // default
-    AArch64Linux,
-    AArch64MacOS
-};
-
-// A -D<name>[=<value>] macro definition passed to the preprocessor.
-struct MacroDefine
-{
-    std::string name;
-    std::string value;
-};
-
-// Ordered -D / -U preprocessor macro action preserving CLI sequence.
-struct MacroAction
-{
-    bool isDefine = true; // true for -D, false for -U
-    std::string name;
-    std::string value; // used when isDefine == true
 };
 
 // Fully-parsed command line.

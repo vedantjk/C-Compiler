@@ -1,5 +1,8 @@
 #include "lexer.h"
 
+#include <charconv>
+#include <limits>
+
 namespace cc::lexer
 {
 using namespace cc::diag;
@@ -18,12 +21,24 @@ std::unordered_map<std::string, TokenType> Lexer::keywords{
 // ============================================================
 // Utility helpers — cursor advance, peek, match, error reporting
 // ============================================================
+std::shared_ptr<const std::string> Lexer::internFile(const std::string &name)
+{
+    auto it = fileInternPool.find(name);
+    if (it != fileInternPool.end())
+        return it->second;
+    auto ptr = std::make_shared<const std::string>(name);
+    fileInternPool.emplace(name, ptr);
+    return ptr;
+}
+
 void Lexer::addToken(TokenType token)
 {
     std::string lexeme = input.substr(start, current - start);
     if (token == EOF_TOKEN)
         lexeme = "";
-    tokens.push_back({token, lexeme, line, col});
+    else
+        atBOL = false;
+    tokens.push_back({token, std::move(lexeme), line, col, currentFile});
 }
 
 bool Lexer::isAtEnd() const { return current >= (int)input.size(); }
@@ -33,8 +48,10 @@ char Lexer::advance()
     char c = input[current++];
     if (c == '\n')
     {
-        line++;
+        if (line < std::numeric_limits<int>::max())
+            line++;
         col = 1;
+        atBOL = true;
     }
     else if (c == '\t')
     {
@@ -48,7 +65,7 @@ char Lexer::advance()
 void Lexer::error(int line, int col, std::string error_message)
 {
     diag::DiagLevel diagLevel{diag::DiagLevel::LEXER};
-    diag::Location location{line, col};
+    diag::Location location{line, col, currentFile ? *currentFile : std::string{}};
     diagnosticEngine.report(diagLevel, location, error_message);
 }
 
@@ -355,6 +372,8 @@ void Lexer::comment()
 // ============================================================
 void Lexer::scanToken()
 {
+    const int tokCol = col;
+    const bool hashAtCol1 = (col == 1 && atBOL);
     char c = advance();
     switch (c)
     {
@@ -538,8 +557,14 @@ void Lexer::scanToken()
         Char();
         break;
     case '#':
-        while (peek() != '\n' && !isAtEnd())
-            advance();
+        if (hashAtCol1)
+        {
+            handleLineMarker(tokCol);
+        }
+        else
+        {
+            error(line, tokCol, "Unexpected character '#'");
+        }
         break;
     default:
         if (std::isdigit(c))
@@ -556,6 +581,104 @@ void Lexer::scanToken()
         }
         break;
     }
+}
+
+// Parse a column-1 `# <line> ["<file>" ...]` linemarker emitted by the
+// preprocessor (or external `.i` files), updating logical line/file tracking.
+// Non-linemarker `#` lines are rejected when the preprocessor has already run,
+// or skipped when Lexer is invoked standalone in unit tests.
+void Lexer::handleLineMarker(int hashCol)
+{
+    while (peek() == ' ' || peek() == '\t')
+        advance();
+
+    if (std::isdigit(static_cast<unsigned char>(peek())))
+    {
+        std::string numStr;
+        while (std::isdigit(static_cast<unsigned char>(peek())))
+            numStr.push_back(advance());
+
+        int64_t parsedLine = 1;
+        const auto [ptr, ec] =
+            std::from_chars(numStr.data(), numStr.data() + numStr.size(), parsedLine);
+        const bool validLine =
+            (ec == std::errc{} && ptr == numStr.data() + numStr.size() && parsedLine >= 0);
+
+        while (peek() == ' ' || peek() == '\t')
+            advance();
+
+        std::string parsedFile;
+        bool sawFile = false;
+        if (peek() == '"')
+        {
+            advance(); // opening '"'
+            while (!isAtEnd() && peek() != '\n' && peek() != '"')
+            {
+                char ch = advance();
+                if (ch == '\\' && !isAtEnd() && peek() != '\n')
+                {
+                    char esc = advance();
+                    switch (esc)
+                    {
+                    case '\\':
+                        parsedFile.push_back('\\');
+                        break;
+                    case '"':
+                        parsedFile.push_back('"');
+                        break;
+                    case 'n':
+                        parsedFile.push_back('\n');
+                        break;
+                    case 'r':
+                        parsedFile.push_back('\r');
+                        break;
+                    case 't':
+                        parsedFile.push_back('\t');
+                        break;
+                    default:
+                        parsedFile.push_back(esc);
+                        break;
+                    }
+                }
+                else
+                {
+                    parsedFile.push_back(ch);
+                }
+            }
+            if (peek() == '"')
+            {
+                advance();
+                sawFile = true;
+            }
+        }
+
+        while (peek() != '\n' && !isAtEnd())
+            advance();
+        if (peek() == '\n')
+            advance();
+
+        if (validLine)
+        {
+            if (parsedLine < 1)
+                parsedLine = 1;
+            line = parsedLine > std::numeric_limits<int>::max() ? std::numeric_limits<int>::max()
+                                                                : static_cast<int>(parsedLine);
+            col = 1;
+            atBOL = true;
+            if (sawFile)
+                currentFile = internFile(parsedFile);
+        }
+        return;
+    }
+
+    if (allowPreprocessorDirectives)
+    {
+        while (peek() != '\n' && !isAtEnd())
+            advance();
+        return;
+    }
+
+    error(line, hashCol, "Unexpected character '#'");
 }
 
 // ============================================================

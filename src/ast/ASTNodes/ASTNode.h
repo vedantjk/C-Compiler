@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <memory>
+#include <string>
 
 namespace cc::sema
 {
@@ -72,6 +73,7 @@ class ASTNode
     const NodeKind kind;
     int line;
     int col;
+    std::shared_ptr<const std::string> file;
     std::shared_ptr<sema::Symbol> symbol;
 
     ASTNode(NodeKind k, int line_, int col_) : kind(k), line(line_), col(col_) {}

@@ -39,15 +39,18 @@ const Token &Parser::curToken() const
 // Reports via the diagnostic engine then throws ParseError to unwind;
 // caught at the two recovery boundaries in ParseProgram/parseBlockStmt.
 // ============================================================
-[[noreturn]] void Parser::error(int line, int col, const std::string &message)
+[[noreturn]] void Parser::error(int line, int col, const std::string &message,
+                                const std::string &file)
 {
-    diagnosticEngine.report(diag::DiagLevel::PARSER, {line, col}, message);
+    const std::string resolvedFile =
+        (!file.empty() || tokens.empty()) ? file : curToken().fileName();
+    diagnosticEngine.report(diag::DiagLevel::PARSER, {line, col, resolvedFile}, message);
     throw ParseError{};
 }
 
 [[noreturn]] void Parser::errorAt(const Token &tok, const std::string &message)
 {
-    error(tok.line, tok.col, message);
+    error(tok.line, tok.col, message, tok.fileName());
 }
 
 [[noreturn]] void Parser::error(const std::string &message) { errorAt(curToken(), message); }
@@ -982,6 +985,8 @@ std::unique_ptr<BlockStmt> Parser::parseBlockStmt()
     std::vector<std::unique_ptr<Statement>> statements;
     while (peek() != RIGHT_BRACE && peek() != EOF_TOKEN)
     {
+        const size_t before = statements.size();
+        const auto stmtFile = curToken().file;
         try
         {
             if (isDeclSpecifierStart(peek()))
@@ -992,33 +997,33 @@ std::unique_ptr<BlockStmt> Parser::parseBlockStmt()
                     auto structVar = parseStructDecl(type, line, col);
                     statements.emplace_back(
                         std::make_unique<DeclareStmt>(line, col, std::move(structVar)));
-                    continue;
                 }
-                if (atStructForwardDecl(type))
+                else if (atStructForwardDecl(type))
                 {
                     statements.emplace_back(std::make_unique<DeclareStmt>(
                         line, col, parseStructForwardDecl(type, line, col)));
-                    continue;
-                }
-                DeclList dl = parseDeclarationList(type, false, storageClass, line, col);
-                if (dl.isFunction)
-                {
-                    // Local function declaration: a forward prototype scoped to this
-                    // block. SA registers it and drops it at block exit; a body here
-                    // would be a definition, which C forbids in block scope.
-                    if (dl.function->statements)
-                        error(line, col, "function definition not allowed in block scope");
-                    statements.emplace_back(
-                        std::make_unique<FunctionDeclStmt>(line, col, std::move(dl.function)));
                 }
                 else
                 {
-                    statements.emplace_back(
-                        std::make_unique<DeclareStmt>(line, col, std::move(dl.variables)));
+                    DeclList dl = parseDeclarationList(type, false, storageClass, line, col);
+                    if (dl.isFunction)
+                    {
+                        // Local function declaration: a forward prototype scoped to this
+                        // block. SA registers it and drops it at block exit; a body here
+                        // would be a definition, which C forbids in block scope.
+                        if (dl.function->statements)
+                            error(line, col, "function definition not allowed in block scope");
+                        statements.emplace_back(
+                            std::make_unique<FunctionDeclStmt>(line, col, std::move(dl.function)));
+                    }
+                    else
+                    {
+                        statements.emplace_back(
+                            std::make_unique<DeclareStmt>(line, col, std::move(dl.variables)));
+                    }
                 }
-                continue;
             }
-            if (peek() == LEFT_BRACE)
+            else if (peek() == LEFT_BRACE)
             {
                 statements.emplace_back(parseBlockStmt());
             }
@@ -1067,6 +1072,9 @@ std::unique_ptr<BlockStmt> Parser::parseBlockStmt()
             if (peek() == RIGHT_BRACE || peek() == EOF_TOKEN)
                 break;
         }
+        for (size_t k = before; k < statements.size(); ++k)
+            if (statements[k] && !statements[k]->file)
+                statements[k]->file = stmtFile;
     }
     // A block must close with `}`. If we instead ran off the end of the
     // token stream (an unterminated block), report it against the opening
@@ -1075,9 +1083,12 @@ std::unique_ptr<BlockStmt> Parser::parseBlockStmt()
     if (peek() == RIGHT_BRACE)
         consume();
     else
-        diagnosticEngine.report(diag::DiagLevel::PARSER, {blockStart.line, blockStart.col},
+        diagnosticEngine.report(diag::DiagLevel::PARSER,
+                                {blockStart.line, blockStart.col, blockStart.fileName()},
                                 "missing '}' to close this block");
-    return std::make_unique<BlockStmt>(blockStart.line, blockStart.col, std::move(statements));
+    auto blk = std::make_unique<BlockStmt>(blockStart.line, blockStart.col, std::move(statements));
+    blk->file = blockStart.file;
+    return blk;
 }
 
 // ============================================================
@@ -1135,6 +1146,8 @@ std::unique_ptr<Program> Parser::ParseProgram()
     std::vector<std::unique_ptr<TopLevelNode>> nodes;
     while (peek() != EOF_TOKEN)
     {
+        const size_t before = nodes.size();
+        const auto declFile = curToken().file;
         try
         {
             if (isDeclSpecifierStart(peek()))
@@ -1143,22 +1156,23 @@ std::unique_ptr<Program> Parser::ParseProgram()
                 if (peek() == LEFT_BRACE)
                 {
                     nodes.emplace_back(parseStructDecl(type, line, col));
-                    continue;
                 }
-                if (atStructForwardDecl(type))
+                else if (atStructForwardDecl(type))
                 {
                     nodes.emplace_back(parseStructForwardDecl(type, line, col));
-                    continue;
-                }
-                DeclList dl = parseDeclarationList(type, true, storageClass, line, col);
-                if (dl.isFunction)
-                {
-                    nodes.emplace_back(std::move(dl.function));
                 }
                 else
                 {
-                    for (auto &var : dl.variables)
-                        nodes.emplace_back(std::move(var));
+                    DeclList dl = parseDeclarationList(type, true, storageClass, line, col);
+                    if (dl.isFunction)
+                    {
+                        nodes.emplace_back(std::move(dl.function));
+                    }
+                    else
+                    {
+                        for (auto &var : dl.variables)
+                            nodes.emplace_back(std::move(var));
+                    }
                 }
             }
             else
@@ -1171,6 +1185,9 @@ std::unique_ptr<Program> Parser::ParseProgram()
             synchronize();
             // synchronize() guarantees progress; loop condition re-checks EOF.
         }
+        for (size_t k = before; k < nodes.size(); ++k)
+            if (nodes[k] && !nodes[k]->file)
+                nodes[k]->file = declFile;
     }
     return std::make_unique<Program>(std::move(nodes));
 }
